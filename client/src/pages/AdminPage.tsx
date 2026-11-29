@@ -6210,14 +6210,55 @@ export default function AdminPage() {
                     </div>
                   )}
                   {editingInvoiceId && (
-                    <button
-                      type="button"
-                      onClick={() => printInvoice(editingInvoiceId)}
-                      title="Print the invoice as the customer sees it"
-                      className="ml-auto flex items-center gap-2 px-3 py-1.5 rounded-lg border border-gray-300 text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors"
-                    >
-                      <Printer className="w-4 h-4" /> Print
-                    </button>
+                    <div className="ml-auto relative" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={(e) => toggleRowActionMenu(`inv-editor-${editingInvoiceId}`, e)}
+                        className="flex items-center gap-1 text-gray-500 hover:text-gray-700 text-sm"
+                      >
+                        Actions <ChevronDown className="w-3 h-3" />
+                      </button>
+                      {openActionMenu === `inv-editor-${editingInvoiceId}` && actionMenuPos && (
+                        <div
+                          className="fixed z-50 bg-white rounded-xl shadow-xl ring-1 ring-black/5 py-1.5 w-60 overflow-y-auto overscroll-contain text-gray-700"
+                          style={actionMenuPos}
+                          data-row-action-menu
+                        >
+                          <button
+                            onClick={() => { setOpenActionMenu(null); setPurchasingInvoiceId(editingInvoiceId); setActiveSection('purchasing'); }}
+                            className={ROW_ACTION}
+                          >
+                            <Package className="w-4 h-4 shrink-0 text-gray-400" />
+                            Order blanks (S&amp;S)
+                          </button>
+                          {invoiceQuoteId != null && (
+                            <>
+                              <button
+                                onClick={() => { setOpenActionMenu(null); navigate(`/admin/gangsheet?fromQuote=${invoiceQuoteId}`); }}
+                                className={ROW_ACTION}
+                              >
+                                <GalleryHorizontal className="w-4 h-4 shrink-0 text-gray-400" />
+                                Order gang sheets
+                              </button>
+                              <button
+                                onClick={() => { setOpenActionMenu(null); navigate(`/admin/order/${invoiceQuoteId}`); }}
+                                className={ROW_ACTION}
+                              >
+                                <Eye className="w-4 h-4 shrink-0 text-gray-400" />
+                                Open full detail
+                              </button>
+                            </>
+                          )}
+                          <button
+                            onClick={() => { setOpenActionMenu(null); printInvoice(editingInvoiceId); }}
+                            className={ROW_ACTION}
+                          >
+                            <Printer className="w-4 h-4 shrink-0 text-gray-400" />
+                            Print invoice
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
 
