@@ -986,6 +986,12 @@ export default function AdminPage() {
     if (section === 'purchasing' && prefillQuote && /^\d+$/.test(prefillQuote)) {
       setPurchasingQuoteId(Number(prefillQuote));
     }
+    // ?section=purchasing&invoice=<id> — same, prefilled from an invoice's
+    // line items (used by row menus in components that can't reach state).
+    const prefillInvoice = params.get('invoice');
+    if (section === 'purchasing' && prefillInvoice && /^\d+$/.test(prefillInvoice)) {
+      setPurchasingInvoiceId(prefillInvoice);
+    }
     // Round-trip return from Design Studio: ?section=quotes&openQuote=<id>
     // means we just attached a mockup to a quote; reopen the quote detail
     // modal with the fresh mockup showing.
@@ -12829,6 +12835,15 @@ function InvoicePipelineRow({ inv, onOpen, onArchived }: { inv: Invoice; onOpen:
                 className="w-full text-left px-4 py-2 text-sm hover:bg-gray-50 flex items-center gap-2 text-gray-700 font-medium"
               >
                 <Mail className="w-3.5 h-3.5" /> Email customer
+              </button>
+              <button
+                onClick={() => {
+                  setMenuOpen(false);
+                  window.location.href = `/admin?section=purchasing&invoice=${inv.id}`;
+                }}
+                className="w-full text-left px-4 py-2 text-sm hover:bg-gray-50 flex items-center gap-2 text-gray-700 font-medium"
+              >
+                <Package className="w-3.5 h-3.5" /> Order blanks (S&amp;S)
               </button>
               <button
                 onClick={async () => {
