@@ -2267,3 +2267,62 @@ export async function updateShelfStock(id: number, data: Partial<Pick<ShelfStock
 export async function deleteShelfStock(id: number) {
   return authRequest<{ ok: true }>(`/shelf-stock/${id}`, { method: 'DELETE' });
 }
+
+/* ── Christmas gift signups ───────────────────────────────────────────────
+   The 2026 customer-gift mail-out: /christmas-gift collects addresses, the
+   admin "Christmas Gifts" section works the list and marks gifts shipped. */
+
+export interface GiftSignup {
+  id: number;
+  name: string;
+  email: string;
+  phone: string | null;
+  address_line1: string;
+  address_line2: string | null;
+  city: string;
+  state: string;
+  zip: string;
+  country: string;
+  is_po_box: boolean;
+  shirt_size: string | null;
+  notes: string | null;
+  status: 'new' | 'shipped' | 'skipped';
+  shipped_at: string | null;
+  tracking_code: string | null;
+  source: string | null;
+  created_at: string;
+  has_account: boolean;
+  paid_orders: number;
+}
+
+export async function fetchGiftSignups(params?: { status?: string; search?: string }) {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set('status', params.status);
+  if (params?.search) qs.set('search', params.search);
+  const suffix = qs.toString() ? `?${qs}` : '';
+  return authRequest<{ signups: GiftSignup[]; counts: Record<string, number> }>(
+    `/admin/gift-signups${suffix}`,
+  );
+}
+
+export async function updateGiftSignup(
+  id: number,
+  data: { status?: GiftSignup['status']; tracking_code?: string; notes?: string },
+) {
+  return authRequest<GiftSignup>(`/admin/gift-signups/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(data),
+  });
+}
+
+export async function deleteGiftSignup(id: number) {
+  return authRequest<{ ok: true }>(`/admin/gift-signups/${id}`, { method: 'DELETE' });
+}
+
+/** CSV of the whole list. Fetched (not linked) because the endpoint needs
+ *  the admin bearer token, which a plain <a href> can't send. */
+export async function downloadGiftSignupsCsv() {
+  const res = await fetch('/api/admin/gift-signups/export.csv', { headers: getAuthHeaders() });
+  if (!res.ok) throw new Error('Could not export the gift list');
+  return res.blob();
+}

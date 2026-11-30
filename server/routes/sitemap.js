@@ -44,6 +44,9 @@ const STATIC_PAGES = [
   { path: '/webstores/business',  priority: '0.8', changefreq: 'monthly'},
   { path: '/pro',                 priority: '0.8', changefreq: 'monthly'},
   { path: '/holiday-cards',       priority: '0.8', changefreq: 'monthly'},
+  // Seasonal: the 2026 customer gift mail-out. Listed so the prerender
+  // picks it up (prerender reads this list); retire after Christmas.
+  { path: '/christmas-gift',      priority: '0.6', changefreq: 'weekly' },
   // /spiritwear renders the same page but canonicalizes to /bling, so only
   // /bling belongs in the sitemap.
   { path: '/bling',               priority: '0.8', changefreq: 'weekly' },

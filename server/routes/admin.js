@@ -518,6 +518,20 @@ router.get('/customers', async (req, res, next) => {
         WHERE email IS NOT NULL
         GROUP BY 1, 2`,
     );
+    // Mailing addresses collected by the Christmas gift form (/christmas-gift).
+    // Guests have no users row to store an address on, so their address lives
+    // only in christmas_gift_signups — overlay it here (and onto accounts whose
+    // address fields are still blank) so the customers list shows one truth.
+    const giftAddresses = await pool.query(
+      `SELECT LOWER(email) AS email,
+              CASE WHEN address_line2 IS NOT NULL AND address_line2 <> ''
+                   THEN address_line1 || ', ' || address_line2
+                   ELSE address_line1 END AS address_street,
+              city AS address_city, state AS address_state, zip AS address_zip
+         FROM christmas_gift_signups`,
+    );
+    const giftByEmail = new Map(giftAddresses.rows.map((r) => [r.email, r]));
+
     const spendByEmail = new Map(spend.rows.map((r) => [r.email, r]));
     const activityByEmail = new Map();
     for (const r of activity.rows) {
@@ -530,8 +544,19 @@ router.get('/customers', async (req, res, next) => {
       const key = (row.email || '').toLowerCase();
       const s = spendByEmail.get(key);
       const a = activityByEmail.get(key);
+      const gift = giftByEmail.get(key);
+      const blank = (v) => v === null || v === undefined || String(v).trim() === '';
       return {
         ...row,
+        ...(gift && blank(row.address_street)
+          ? {
+            address_street: gift.address_street,
+            address_city: gift.address_city,
+            address_state: gift.address_state,
+            address_zip: gift.address_zip,
+            address_source: 'christmas-gift',
+          }
+          : {}),
         buying: !!s,
         paid_orders: s ? s.paid_orders : 0,
         paid_cents: s ? Number(s.paid_cents) : 0,
