@@ -62,6 +62,7 @@ export const SPA_ROUTE_PATTERNS = [
   '/gangsheet/:id',
   '/gangsheets',
   '/gangsheets/:id',
+  '/christmas-gift',
   '/gifts',
   '/holiday-cards',
   '/instant-quote',

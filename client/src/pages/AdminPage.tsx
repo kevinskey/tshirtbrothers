@@ -39,6 +39,7 @@ import {
   Edit3,
   Upload,
   GalleryHorizontal,
+  Gift,
   Truck,
   Home,
   CircleDot,
@@ -161,6 +162,7 @@ import DesignWorkspace from '@/components/admin/DesignWorkspace';
 import { CustomFontsAdmin } from './admin/CustomFontsAdmin';
 import CampaignsAdmin from '@/components/admin/CampaignsAdmin';
 import NewslettersAdmin from '@/components/admin/NewslettersAdmin';
+import ChristmasGiftsAdmin from '@/components/admin/ChristmasGiftsAdmin';
 import ProspectsAdmin from '@/components/admin/ProspectsAdmin';
 import ProductDetailModal from '@/components/admin/ProductDetailModal';
 import HeroSlidesAdmin from '@/components/admin/HeroSlidesAdmin';
@@ -181,8 +183,8 @@ import ShelfStockAdmin from '@/components/admin/ShelfStockAdmin';
 import RhinestoneAdmin from '@/components/admin/RhinestoneAdmin';
 import { classifyQuote, draftReply, suggestPrice, type QuoteTriage, type DraftReply, type PriceSuggestion } from '@/services/deepseek';
 
-type Section = 'dashboard' | 'quotes' | 'products' | 'shelf-stock' | 'art-library' | 'categories' | 'designs' | 'customers' | 'orders' | 'invoices' | 'blog' | 'pricing' | 'instant-quote-pricing' | 'promotions' | 'workspace' | 'gangsheet' | 'embroidery' | 'mockups' | 'fonts' | 'campaigns' | 'newsletters' | 'hero-slides' | 'prospects' | 'purchasing' | 'jds' | 'bling' | 'mail' | 'texts' | 'settings';
-const VALID_SECTIONS: Section[] = ['dashboard', 'quotes', 'products', 'shelf-stock', 'art-library', 'categories', 'designs', 'customers', 'orders', 'invoices', 'blog', 'pricing', 'instant-quote-pricing', 'promotions', 'workspace', 'gangsheet', 'embroidery', 'mockups', 'fonts', 'campaigns', 'newsletters', 'hero-slides', 'prospects', 'purchasing', 'jds', 'bling', 'mail', 'texts', 'settings'];
+type Section = 'dashboard' | 'quotes' | 'products' | 'shelf-stock' | 'art-library' | 'categories' | 'designs' | 'customers' | 'orders' | 'invoices' | 'blog' | 'pricing' | 'instant-quote-pricing' | 'promotions' | 'workspace' | 'gangsheet' | 'embroidery' | 'mockups' | 'fonts' | 'campaigns' | 'newsletters' | 'christmas-gifts' | 'hero-slides' | 'prospects' | 'purchasing' | 'jds' | 'bling' | 'mail' | 'texts' | 'settings';
+const VALID_SECTIONS: Section[] = ['dashboard', 'quotes', 'products', 'shelf-stock', 'art-library', 'categories', 'designs', 'customers', 'orders', 'invoices', 'blog', 'pricing', 'instant-quote-pricing', 'promotions', 'workspace', 'gangsheet', 'embroidery', 'mockups', 'fonts', 'campaigns', 'newsletters', 'christmas-gifts', 'hero-slides', 'prospects', 'purchasing', 'jds', 'bling', 'mail', 'texts', 'settings'];
 
 // Which section a fresh mount should land on, read straight off the URL.
 // This has to be the useState initializer, not an effect: the URL-sync
@@ -299,6 +301,9 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     { key: 'blog',      label: 'Blog',         icon: PenSquare },
     { key: 'campaigns', label: 'Email Blasts', icon: Send },
     { key: 'newsletters', label: 'Newsletters', icon: Mail },
+    // Seasonal: the customer Christmas gift mail-out (addresses from
+    // /christmas-gift). Retire after the gifts go out.
+    { key: 'christmas-gifts', label: 'Christmas Gifts', icon: Gift },
     { key: 'hero-slides', label: 'Hero Slides', icon: GalleryHorizontal },
     { key: 'pricing',   label: 'AI Pricing',   icon: DollarSign },
     { key: 'instant-quote-pricing', label: 'Instant Quote Pricing', icon: Calculator },
@@ -8954,6 +8959,7 @@ export default function AdminPage() {
 
         {activeSection === 'campaigns' && <CampaignsAdmin />}
         {activeSection === 'newsletters' && <NewslettersAdmin />}
+        {activeSection === 'christmas-gifts' && <ChristmasGiftsAdmin />}
 
         {activeSection === 'prospects' && <ProspectsAdmin />}
         {activeSection === 'mail' && <MailAdmin />}

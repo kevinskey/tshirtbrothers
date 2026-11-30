@@ -42,6 +42,7 @@ import localBusinessesRouter from './routes/localBusinesses.js';
 import clientErrorsRouter from './routes/clientErrors.js';
 import { adminRouter as customFontsAdminRouter, publicRouter as customFontsPublicRouter } from './routes/customFonts.js';
 import campaignsRouter, { publicRouter as emailPublicRouter } from './routes/campaigns.js';
+import giftSignupsAdminRouter, { publicRouter as giftSignupPublicRouter } from './routes/giftSignups.js';
 import newslettersRouter from './routes/newsletters.js';
 import instantQuoteRouter, { adminRouter as instantQuotePricingAdminRouter } from './routes/instantQuote.js';
 import favoritesRouter from './routes/favorites.js';
@@ -178,6 +179,8 @@ app.use('/api/custom-fonts', customFontsPublicRouter);
 app.use('/api/admin/campaigns', campaignsRouter);
 app.use('/api/admin/newsletters', newslettersRouter);
 app.use('/api/email', emailPublicRouter);
+app.use('/api/gift-signup', giftSignupPublicRouter);           // Christmas gift address collection (public form)
+app.use('/api/admin/gift-signups', giftSignupsAdminRouter);    // Christmas gift list (admin review + CSV)
 app.use('/api/favorites', favoritesRouter);
 app.use('/api/hero-slides', heroSlidesRouter);
 app.use('/api/admin/hero-slides', heroSlidesAdminRouter);

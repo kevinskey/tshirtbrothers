@@ -69,6 +69,7 @@ const GroupStoreCartPage = lazy(() => import('@/pages/stores/GroupStoreCartPage'
 const GroupStorePage = lazy(() => import('@/pages/stores/GroupStorePage'));
 const GroupStoreProductPage = lazy(() => import('@/pages/stores/GroupStoreProductPage'));
 const HolidayCardsPage = lazy(() => import('@/pages/HolidayCardsPage'));
+const ChristmasGiftPage = lazy(() => import('@/pages/ChristmasGiftPage'));
 const HomePageEs = lazy(() => import('@/pages/HomePageEs'));
 const InstantQuotePage = lazy(() => import('@/pages/InstantQuotePage'));
 const InvoiceViewPage = lazy(() => import('@/pages/InvoiceViewPage'));
@@ -212,6 +213,8 @@ function App() {
           {/* TSB Pro — B2B program landing (business web stores). */}
           <Route path="/pro" element={<TsbProPage />} />
           <Route path="/holiday-cards" element={<HolidayCardsPage />} />
+          {/* Customer Christmas gift — address collection for the 2026 mail-out. */}
+          <Route path="/christmas-gift" element={<ChristmasGiftPage />} />
           <Route path="/gifts" element={<GiftsStorePage />} />
           {/* Custom Gift Club — sister-brand storefront (path mount). */}
           <Route path="/gift-club/*" element={<CgcRoutes base="/gift-club" />} />
