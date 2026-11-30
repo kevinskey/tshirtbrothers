@@ -350,8 +350,38 @@ const STATUS_COLORS: Record<string, string> = {
 
 // Every state a quote can hold once the deposit is in — post-deposit admin
 // actions (balance request, updated-quote email, mark complete) apply to
-// all of them, not just 'accepted'.
-const POST_DEPOSIT_STATUSES = ['accepted', 'awaiting_approval', 'approved', 'in_production', 'ready'];
+// all of them, not just 'accepted'. 'paid' belongs here too: the Stripe
+// webhook and the invoice "Mark paid" path both write it, so leaving it out
+// hid every post-deposit action on fully-paid orders.
+const POST_DEPOSIT_STATUSES = ['accepted', 'paid', 'awaiting_approval', 'approved', 'in_production', 'ready'];
+
+// The production ladder, in the order a job actually travels. Every list that
+// moves a job between stages offers this same set — the quotes row menu, the
+// pipeline rows and the order detail panel — so "set In Production" is in the
+// same place on every quote and every invoice regardless of how the job got
+// its money (deposit link, full invoice, cash at the counter).
+//
+// It used to be split: unpaid jobs were offered only Pending/Quoted, and
+// 'Start Production' appeared solely on status 'approved'. In practice almost
+// nothing is ever 'approved' — jobs sit at 'quoted', 'accepted' or 'paid' —
+// so on most orders the stage simply could not be set at all.
+// 'Completed' is deliberately not on the ladder: the buttons at the bottom of
+// the detail panel complete a job properly (stamp + notify + review request),
+// where a ladder entry would only flip the status field.
+const STAGE_LADDER = [
+  ['pending', 'Pending'],
+  ['quoted', 'Quoted'],
+  ['accepted', 'Deposit Paid'],
+  ['awaiting_approval', 'Awaiting Approval'],
+  ['approved', 'Approved'],
+  ['in_production', 'In Production'],
+  ['ready', 'Ready'],
+] as const;
+
+// A job can be pushed onto the press from any live stage. Only the states
+// that are already at or past production — or dead — have nothing to start.
+const PRODUCTION_STARTABLE = (status?: string | null) =>
+  !['in_production', 'ready', 'completed', 'rejected'].includes(String(status || ''));
 
 // The in-production checklist, in the order the shop works it. Ordered and
 // received are separate ticks because the press schedules off goods in hand,
@@ -4394,18 +4424,12 @@ export default function AdminPage() {
                               {/* Every pipeline tab is reachable from the row
                                   (Doc, 2026-09-28): move the job between
                                   stages without opening the detail page.
-                                  'Completed' is deliberately NOT here — the
-                                  three buttons at the bottom complete a job
-                                  properly (stamp + notify + review request);
-                                  this list only flips the status field, so a
-                                  'Completed' entry here was a second,
-                                  silent way to finish an order. */}
+                                  The full ladder is offered on every row —
+                                  see STAGE_LADDER for why it is no longer
+                                  split by whether money has landed. */}
                               <div className={MENU_GROUP}>
                                 <p className={MENU_HEADING}>Stage</p>
-                                {(quotePaidStage(q)
-                                  ? ([['accepted', 'Deposit Paid'], ['awaiting_approval', 'Awaiting Approval'], ['approved', 'Approved'], ['in_production', 'In Production'], ['ready', 'Ready']] as const)
-                                  : ([['pending', 'Pending'], ['quoted', 'Quoted']] as const)
-                                ).map(([s, label]) => {
+                                {STAGE_LADDER.map(([s, label]) => {
                                   // The current stage stays visible as a marked
                                   // row. Filtering it out left gaps that read
                                   // like missing options (and on a 'ready' job
@@ -5779,7 +5803,7 @@ export default function AdminPage() {
                           Request Balance
                         </button>
                       )}
-                      {o.status === 'approved' && (
+                      {PRODUCTION_STARTABLE(o.status) && (
                         <button
                           onClick={(e) => { e.stopPropagation(); statusMutation.mutate({ id: o.id, status: 'in_production' }); }}
                           className="text-xs font-medium text-amber-700 bg-amber-50 px-3 py-1.5 rounded-lg"
@@ -5914,7 +5938,7 @@ export default function AdminPage() {
                                   Request Balance Payment
                                 </button>
                               )}
-                              {o.status === 'approved' && (
+                              {PRODUCTION_STARTABLE(o.status) && (
                                 <button
                                   onClick={() => { setOpenActionMenu(null); statusMutation.mutate({ id: o.id, status: 'in_production' }); }}
                                   className="w-full text-left px-4 py-2 text-sm hover:bg-amber-50 text-amber-700 font-medium"
@@ -9841,9 +9865,10 @@ export default function AdminPage() {
                         Email Updated Quote (no payment ask)
                       </button>
                     )}
-                    {/* The ladder: approved -> in_production -> ready -> completed.
-                        One primary next-step button per state so the pipeline
-                        stamps (in_production_at / ready_at) actually get set —
+                    {/* The ladder ends in_production -> ready -> completed, and
+                        Start Production is offered from every live stage before
+                        it (see PRODUCTION_STARTABLE) so the pipeline stamps
+                        (in_production_at / ready_at) actually get set —
                         'ready' also auto-emails the balance-due request. */}
                     {/* Procurement shortcuts: a blanks PO prefilled from this
                         quote's line items, and the vendor-send queue for the
@@ -9886,7 +9911,7 @@ export default function AdminPage() {
                         )}
                       </div>
                     )}
-                    {q.status === 'approved' && (
+                    {PRODUCTION_STARTABLE(q.status) && (
                       <button
                         onClick={() => { statusMutation.mutate({ id: q.id, status: 'in_production' }); setDetailQuote(null); }}
                         className="w-full py-3 bg-amber-600 text-white font-semibold rounded-lg hover:bg-amber-700"
@@ -11237,8 +11262,7 @@ function DesignThumbnail({ design, alt }: { design: CustomerDesign; alt: string 
 // (Order blanks, Complete) and the destructive items go away.
 function quotePaidStage(q: Quote): boolean {
   return Number((q as any).deposit_amount || 0) > 0
-    || ['accepted', 'awaiting_approval', 'approved', 'in_production', 'ready', 'completed']
-      .includes(String(q.status));
+    || [...POST_DEPOSIT_STATUSES, 'completed'].includes(String(q.status));
 }
 
 function quoteArtwork(q: Quote): string[] {
