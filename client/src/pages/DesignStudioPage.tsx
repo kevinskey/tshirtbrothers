@@ -2789,7 +2789,15 @@ export default function DesignStudioPage() {
   // The S&S side photo shows the RIGHT sleeve toward the camera; the left
   // sleeve view mirrors the same shot.
   const mirrorGarment = currentView === 'sleeve_left';
-  const displayImage = currentView === 'back' ? backImage : isSleeveView ? sideImage : frontImage;
+  const displayImageRaw = currentView === 'back' ? backImage : isSleeveView ? sideImage : frontImage;
+  // The garment <img> must be SAME-ORIGIN or the mockup capture can't read
+  // its pixels. S&S's CDN sends CORS headers so shirts always worked;
+  // SanMar's cdnm.sanmar.com sends none, and html2canvas painted a SanMar
+  // towel as a white box in every saved mockup. Route every external
+  // garment photo through the image proxy (data: URLs pass through).
+  const displayImage = displayImageRaw && /^https?:\/\//i.test(displayImageRaw)
+    ? `/api/products/image-proxy?url=${encodeURIComponent(displayImageRaw)}`
+    : displayImageRaw;
 
   // Upload a garment photo for the current view. Goes to Spaces through the
   // same endpoint the studio already uses for design art, so there is no new
