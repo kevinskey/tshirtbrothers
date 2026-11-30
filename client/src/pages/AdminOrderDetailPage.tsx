@@ -183,7 +183,7 @@ export default function AdminOrderDetailPage() {
   const [noteText, setNoteText] = useState('');
   const [savingNote, setSavingNote] = useState(false);
   const [completing, setCompleting] = useState(false);
-  const [notifying, setNotifying] = useState<'' | 'ready' | 'balance'>('');
+  const [notifying, setNotifying] = useState<'' | 'ready' | 'balance' | 'production'>('');
   const [trkNumber, setTrkNumber] = useState('');
   const [trkCarrier, setTrkCarrier] = useState('');
   const [offlineFormOpen, setOfflineFormOpen] = useState(false);
@@ -344,6 +344,24 @@ export default function AdminOrderDetailPage() {
     }
   }
 
+  // Push the job onto the press. Same single PATCH the Quotes list and the
+  // pipeline rows use, available from the same set of stages, so "set In
+  // Production" means one thing no matter which screen the order was opened
+  // from — the complaint was that it existed on some orders and not others.
+  async function startProduction() {
+    if (notifying) return;
+    setNotifying('production');
+    try {
+      const r = await fetch(`/api/quotes/${quoteId}`, {
+        method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ status: 'in_production' }),
+      });
+      if (r.ok) await load();
+      else alert(`Failed to start production (HTTP ${r.status})`);
+    } finally {
+      setNotifying('');
+    }
+  }
+
   // Re-send the balance-due email (with the Stripe pay link) on demand.
   async function sendBalance() {
     if (notifying) return;
@@ -454,6 +472,22 @@ export default function AdminOrderDetailPage() {
           {quote.status === 'rejected' && (
             <div className="mt-3 pt-3 border-t border-gray-200 text-sm text-gray-600">
               This quote was declined by the customer — nothing to collect or complete. Re-quote it from the Quotes list if they come back.
+            </div>
+          )}
+          {!['in_production', 'ready', 'completed', 'rejected'].includes(quote.status) && (
+            <div className="mt-3 pt-3 border-t border-gray-200 flex flex-wrap items-center gap-2">
+              <span className="text-sm font-medium text-gray-700">Production:</span>
+              <button
+                onClick={() => void startProduction()}
+                disabled={!!notifying}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-50"
+              >
+                {notifying === 'production' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Printer className="w-3.5 h-3.5" />}
+                Start Production
+              </button>
+              <span className="text-[11px] text-gray-500 basis-full">
+                Moves the order to In Production and tells the customer it is on the press.
+              </span>
             </div>
           )}
           {quote.status !== 'completed' && quote.status !== 'rejected' && (

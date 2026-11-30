@@ -1460,9 +1460,13 @@ router.patch('/:id', authenticate, adminOnly, async (req, res, next) => {
     //   said yes) -> in_production -> ready (balance due, pickup or delivery
     //   chosen) -> completed.
     // 'reviewed' and 'rejected' stay for the pre-quote triage path.
+    // 'paid' is a real stored status — the Stripe webhook and the invoice
+    // "Mark paid" path both write it, and the ops dashboard queries for it —
+    // but it was missing here, so patching anything on a fully-paid order
+    // that also sent its own status back 400'd.
     const validStatuses = [
       'pending', 'reviewed', 'quoted', 'rejected',
-      'accepted', 'awaiting_approval', 'approved', 'in_production', 'ready', 'completed',
+      'accepted', 'paid', 'awaiting_approval', 'approved', 'in_production', 'ready', 'completed',
     ];
     if (status !== undefined && !validStatuses.includes(status)) {
       return res.status(400).json({ error: `Status must be one of: ${validStatuses.join(', ')}` });
