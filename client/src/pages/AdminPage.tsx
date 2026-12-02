@@ -60,6 +60,7 @@ import QuickBillModal from '@/components/admin/QuickBillModal';
 import {
   fetchQuotes,
   fetchGangSheetOrders,
+  fetchAdminStoreOrders,
   updateQuoteStatus,
   updateQuoteDueDate,
   fetchSmsThread,
@@ -85,6 +86,7 @@ import {
   updateSettings,
   type Quote,
   type GangSheetOrder,
+  type AdminStoreOrder,
   type Product,
   type Category,
   type Customer,
@@ -155,7 +157,27 @@ import {
 type DashboardRow =
   | { kind: 'quote'; at: number; quote: Quote }
   | { kind: 'gangsheet'; at: number; order: GangSheetOrder }
-  | { kind: 'invoice'; at: number; invoice: Invoice };
+  | { kind: 'invoice'; at: number; invoice: Invoice }
+  | { kind: 'storeorder'; at: number; order: AdminStoreOrder };
+
+/** A storefront sale has no customer-entered deadline, so its clock is the
+ *  standard print turnaround from the day it was paid — the same number the
+ *  ops dashboard uses for these rows (server/routes/admin.js). */
+const STORE_ORDER_TURNAROUND_DAYS = 10;
+const storeOrderDue = (o: AdminStoreOrder) => {
+  const d = new Date(o.created_at);
+  if (isNaN(d.getTime())) return null;
+  d.setDate(d.getDate() + STORE_ORDER_TURNAROUND_DAYS);
+  return d.toISOString();
+};
+const storeOrderQty = (o: AdminStoreOrder) =>
+  (o.lines ?? []).reduce((s, l) => s + (Number(l.qty) || 0), 0);
+const storeOrderTitle = (o: AdminStoreOrder) =>
+  (o.lines ?? []).map((l) => l.title).filter(Boolean).join(' + ')
+  || `${o.store_name} order`;
+/** Handed over or dead — these sink to the bottom of the pipeline list. */
+const storeOrderIsDone = (status: AdminStoreOrder['status']) =>
+  status === 'shipped' || status === 'delivered' || status === 'refunded' || status === 'cancelled';
 import PromoManager from '@/components/admin/PromoManager';
 import InstantQuotePricingAdmin from '@/components/admin/InstantQuotePricingAdmin';
 import DesignWorkspace from '@/components/admin/DesignWorkspace';
@@ -1706,6 +1728,20 @@ export default function AdminPage() {
     // "Dashboard" in the UI is section 'quotes' internally (the sidebar label
     // and the section id disagree). Gating on 'dashboard' alone meant the
     // query never ran on the page it was written for.
+    enabled: activeSection === 'dashboard' || activeSection === 'quotes',
+    staleTime: 10000,
+    refetchOnWindowFocus: true,
+  });
+
+  // Storefront (group/fundraiser store) orders — same story as gang sheets,
+  // and the reason Sensory Seasons order #11 sat unseen for two days (Doc,
+  // 2026-12-02): it was captured into store_orders, which has its own admin
+  // page, so the list that promises "accepted orders in one list" never
+  // carried it. 'all', not 'open': a shipped store order still has to be
+  // findable here, exactly like a completed quote.
+  const storeOrdersPipelineQuery = useQuery({
+    queryKey: ['admin', 'pipeline-store-orders'],
+    queryFn: () => fetchAdminStoreOrders('all'),
     enabled: activeSection === 'dashboard' || activeSection === 'quotes',
     staleTime: 10000,
     refetchOnWindowFocus: true,
@@ -3400,6 +3436,36 @@ export default function AdminPage() {
       });
   }, [gangSheetOrdersQuery.data, quoteFilter, quoteSearch]);
 
+  // Storefront sales, shaped for the pipeline list. Filtering and search run
+  // here for the same reason they do for gang sheets: the quotes endpoint
+  // does its own, and the store-orders endpoint takes neither, so without
+  // this a search would hide quotes while leaving every store order on screen.
+  const storeOrderRows = useMemo(() => {
+    const all = storeOrdersPipelineQuery.data?.orders ?? [];
+    const term = quoteSearch.trim().toLowerCase();
+    return all
+      .filter((o) => {
+        if (quoteFilter === 'all') return true;
+        // Map store states onto the quote tabs. A storefront sale is bought
+        // outright, so nothing here can read as 'pending' or 'quoted'; money
+        // in with work outstanding reads as 'deposit paid' (the 'accepted'
+        // tab), out-the-door reads as 'completed', and a reversal is archive
+        // material rather than live work.
+        if (quoteFilter === 'accepted') return o.status === 'paid' || o.status === 'printing';
+        if (quoteFilter === 'in_production') return o.status === 'printing';
+        if (quoteFilter === 'completed') return o.status === 'shipped' || o.status === 'delivered';
+        if (quoteFilter === 'archived') return o.status === 'refunded' || o.status === 'cancelled';
+        return false;
+      })
+      .filter((o) => {
+        if (!term) return true;
+        return (o.buyer_name ?? '').toLowerCase().includes(term)
+          || (o.buyer_email ?? '').toLowerCase().includes(term)
+          || (o.store_name ?? '').toLowerCase().includes(term)
+          || storeOrderTitle(o).toLowerCase().includes(term);
+      });
+  }, [storeOrdersPipelineQuery.data, quoteFilter, quoteSearch]);
+
   // Invoices with money still owed are open work — they join the pipeline
   // list. Paid invoices stay only in the Invoices section. Search applies
   // here for the same reason it does for gang sheets; the status tabs are
@@ -3459,6 +3525,11 @@ export default function AdminPage() {
         at: new Date(inv.created_at).getTime(),
         invoice: inv,
       })),
+      ...storeOrderRows.map((o) => ({
+        kind: 'storeorder' as const,
+        at: new Date(o.created_at).getTime(),
+        order: o,
+      })),
     ];
     // A row is finished when the job is handed over or dead: completed or
     // rejected for a quote, completed for a gang sheet. Pipeline invoices
@@ -3467,6 +3538,7 @@ export default function AdminPage() {
     const isFinished = (row: DashboardRow): boolean => {
       if (row.kind === 'quote') return quoteIsDone(row.quote.status);
       if (row.kind === 'gangsheet') return row.order.status === 'completed';
+      if (row.kind === 'storeorder') return storeOrderIsDone(row.order.status);
       return false;
     };
     return rows.sort((a, b) => {
@@ -3475,7 +3547,7 @@ export default function AdminPage() {
       if (fa !== fb) return fa - fb;
       return b.at - a.at;
     });
-  }, [quotes, gangSheetRows, invoicePipelineRows]);
+  }, [quotes, gangSheetRows, invoicePipelineRows, storeOrderRows]);
 
   // When deep-linked to a specific quote (?id=X), scroll the row into view
   // and clear the highlight after a few seconds so it doesn't stick forever.
@@ -3843,7 +3915,7 @@ export default function AdminPage() {
           <div>
             <div className="flex items-center justify-between mb-4 md:mb-6">
               <h2 className="text-xl md:text-2xl font-display font-bold text-gray-900">Quotes</h2>
-              <p className="text-xs text-gray-500 hidden sm:block">Quotes, accepted orders, and completed jobs in one list</p>
+              <p className="text-xs text-gray-500 hidden sm:block">Quotes, accepted orders, web store sales, and completed jobs in one list</p>
             </div>
 
             {/* Search + Sort */}
@@ -3977,6 +4049,9 @@ export default function AdminPage() {
               ) : dashboardRows.map((row) => {
                 if (row.kind === 'gangsheet') {
                   return <GangSheetCard key={`gs-${row.order.id}`} order={row.order} />;
+                }
+                if (row.kind === 'storeorder') {
+                  return <StoreOrderCard key={`so-${row.order.id}`} order={row.order} />;
                 }
                 if (row.kind === 'invoice') {
                   return (
@@ -4222,6 +4297,8 @@ export default function AdminPage() {
                   <tbody className="divide-y divide-gray-100">
                     {dashboardRows.map((row) => row.kind === 'gangsheet' ? (
                       <GangSheetRow key={`gs-${row.order.id}`} order={row.order} />
+                    ) : row.kind === 'storeorder' ? (
+                      <StoreOrderRow key={`so-${row.order.id}`} order={row.order} />
                     ) : row.kind === 'invoice' ? (
                       <InvoicePipelineRow
                         key={`inv-${row.invoice.id}`}
@@ -12756,6 +12833,154 @@ function sheetTitle(order: GangSheetOrder): string {
 
 /** The same gang sheet order as a phone card, matching the quote cards it
  *  sits between. */
+// A storefront sale riding in the pipeline list. Row click opens the store
+// order's own detail page, which is where it gets packed, labelled and
+// advanced — this row exists so the order is *found*, not re-managed here.
+function StoreOrderRow({ order }: { order: AdminStoreOrder }) {
+  const navigate = useNavigate();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const cover = (order.lines ?? []).find((l) => l.cover_image)?.cover_image || null;
+  const title = storeOrderTitle(order);
+  const qty = storeOrderQty(order);
+  const open = () => navigate(`/admin/store-order/${order.id}`);
+  return (
+    <tr onClick={open} className="hover:bg-gray-50 cursor-pointer">
+      <td className="px-3 py-2">
+        {cover ? (
+          <img
+            src={cover}
+            alt={`${title} — ${order.store_name}`}
+            className="w-10 h-10 rounded border border-gray-200 shrink-0 object-cover"
+          />
+        ) : (
+          <div className="w-10 h-10 rounded bg-emerald-50 border border-emerald-200 shrink-0 grid place-items-center text-[9px] text-emerald-600 font-semibold">STORE</div>
+        )}
+      </td>
+      <td className="px-3 py-2 text-gray-600 whitespace-nowrap">
+        {new Date(order.created_at).toLocaleDateString()}
+      </td>
+      <td className="px-3 py-2 whitespace-nowrap font-mono text-xs text-gray-500" title="Store order id">SO-{order.id}</td>
+      <td className="px-3 py-2 whitespace-nowrap">
+        <DueBadge
+          value={storeOrderDue(order)}
+          done={storeOrderIsDone(order.status)}
+          hint={`${STORE_ORDER_TURNAROUND_DAYS}-day turnaround from the sale — a storefront order carries no customer deadline`}
+        />
+      </td>
+      <td className="px-3 py-2 text-gray-900">
+        <div className="truncate" title={order.buyer_name ?? ''}>{order.buyer_name || order.buyer_email || '—'}</div>
+        {order.buyer_phone && (
+          <a href={`tel:${order.buyer_phone}`} onClick={(e) => e.stopPropagation()} className="text-[11px] text-gray-500 hover:text-red-600">
+            {order.buyer_phone}
+          </a>
+        )}
+      </td>
+      <td className="px-3 py-2 text-gray-600">
+        <div className="truncate" title={order.buyer_email ?? ''}>{order.buyer_email || '—'}</div>
+      </td>
+      {/* Which store sold it is the first thing to know about one of these —
+          it decides whose split and whose branding the order belongs to — so
+          the store name is the badge and the product titles ride under it. */}
+      <td className="px-3 py-2 text-gray-600">
+        <div className="min-w-0" title={`${order.store_name} — ${title}`}>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-semibold uppercase tracking-wide shrink-0">Store</span>
+            <span className="font-medium text-gray-900 truncate">{order.store_name}</span>
+          </div>
+          <div className="text-[11px] text-gray-500 truncate">
+            {title}
+            <span className="ml-1 uppercase">{order.fulfillment_type === 'pickup' ? '· pickup' : '· ship'}</span>
+          </div>
+        </div>
+      </td>
+      <td className="px-3 py-2 text-gray-600 text-right whitespace-nowrap">{qty || '—'}</td>
+      <td className="px-3 py-2 text-right whitespace-nowrap">
+        <div className="text-gray-900">${(Number(order.gross_total_cents || 0) / 100).toFixed(2)}</div>
+        {/* A storefront order only exists because Stripe took the money, so
+            it is paid by construction — unless it was reversed. */}
+        <div className={`text-[11px] ${order.status === 'refunded' ? 'text-amber-700' : 'text-green-700'}`}>
+          {order.status === 'refunded' ? 'Refunded' : 'Paid in full'}
+        </div>
+      </td>
+      <td className="px-3 py-2 whitespace-nowrap"><StatusBadge status={order.status} /></td>
+      <td className="px-3 py-2 relative whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+        <button onClick={() => setMenuOpen((v) => !v)} className="inline-flex items-center gap-1 text-sm text-gray-700 hover:text-gray-900">
+          Actions <ChevronDown className="w-3.5 h-3.5" />
+        </button>
+        {menuOpen && (
+          <>
+            <div className="fixed inset-0 z-10" onClick={() => setMenuOpen(false)} />
+            <div className="absolute right-2 top-8 z-20 w-44 rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
+              <button
+                onClick={() => { setMenuOpen(false); open(); }}
+                className="w-full text-left px-4 py-2 text-sm hover:bg-gray-50 flex items-center gap-2 text-gray-700 font-medium"
+              >
+                <Eye className="w-3.5 h-3.5" /> Open order
+              </button>
+              {order.buyer_email && (
+                <button
+                  onClick={() => {
+                    setMenuOpen(false);
+                    window.location.href = `/admin?section=mail&composeTo=${encodeURIComponent(order.buyer_email!)}&composeSubject=${encodeURIComponent(`Your ${order.store_name} order #${order.id}`)}`;
+                  }}
+                  className="w-full text-left px-4 py-2 text-sm hover:bg-gray-50 flex items-center gap-2 text-gray-700 font-medium"
+                >
+                  <Mail className="w-3.5 h-3.5" /> Email customer
+                </button>
+              )}
+              <Link
+                to="/admin/store-orders"
+                onClick={() => setMenuOpen(false)}
+                className="w-full text-left px-4 py-2 text-sm hover:bg-gray-50 flex items-center gap-2 text-gray-700 font-medium"
+              >
+                <ShoppingBag className="w-3.5 h-3.5" /> All store orders
+              </Link>
+            </div>
+          </>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+function StoreOrderCard({ order }: { order: AdminStoreOrder }) {
+  const title = storeOrderTitle(order);
+  const qty = storeOrderQty(order);
+  return (
+    <Link
+      to={`/admin/store-order/${order.id}`}
+      className="block bg-white rounded-xl border border-gray-200 p-4 space-y-3 active:bg-gray-50"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="font-medium text-gray-900 truncate">
+            {order.buyer_name || order.buyer_email || '—'}
+            <span className="ml-2 font-mono font-normal text-xs text-gray-500">SO-{order.id}</span>
+          </div>
+          <div className="text-xs text-gray-500 truncate">{order.buyer_email || '—'}</div>
+        </div>
+        <StatusBadge status={order.status} />
+      </div>
+      <div className="space-y-0.5">
+        <div className="flex items-center gap-1.5 text-sm text-gray-900 min-w-0">
+          <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-semibold uppercase tracking-wide shrink-0">Store</span>
+          <span className="font-medium truncate">{order.store_name}</span>
+        </div>
+        <div className="text-[11px] text-gray-500 truncate">
+          {title}{qty ? ` · ${qty} item${qty === 1 ? '' : 's'}` : ''}
+          {order.fulfillment_type === 'pickup' ? ' · pickup' : ' · ship'}
+        </div>
+      </div>
+      <div className="flex items-center justify-between text-xs text-gray-500">
+        <span>{new Date(order.created_at).toLocaleDateString()}</span>
+        <span className={order.status === 'refunded' ? 'font-medium text-amber-700' : 'font-medium text-green-700'}>
+          ${(Number(order.gross_total_cents || 0) / 100).toFixed(2)}{order.status === 'refunded' ? ' refunded' : ' paid'}
+        </span>
+      </div>
+    </Link>
+  );
+}
+
 function GangSheetCard({ order }: { order: GangSheetOrder }) {
   const when = order.paid_at || order.created_at;
   const size = order.length_ft ? `${order.length_ft} ft gang sheet` : 'Gang sheet';
@@ -12857,6 +13082,20 @@ function InvoicePipelineRow({ inv, onOpen, onArchived }: { inv: Invoice; onOpen:
               >
                 <Eye className="w-3.5 h-3.5" /> Open invoice
               </button>
+              {/* The invoice is the bill; the order is the job. Production,
+                  Start Production and Order Ready all live on the order
+                  page, and from an invoice row the only route there was a
+                  small order-number link in another column — which is how
+                  an order ends up looking like it cannot be marked ready. */}
+              {inv.quote_id != null && (
+                <a
+                  href={`/admin/order/${inv.quote_id}`}
+                  onClick={() => setMenuOpen(false)}
+                  className="w-full text-left px-4 py-2 text-sm hover:bg-gray-50 flex items-center gap-2 text-gray-700 font-medium"
+                >
+                  <ClipboardList className="w-3.5 h-3.5" /> Open order {orderNumber(inv.quote_id)}
+                </a>
+              )}
               <button
                 onClick={() => {
                   setMenuOpen(false);
