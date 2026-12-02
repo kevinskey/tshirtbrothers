@@ -28,6 +28,24 @@ import {
 import { generateInvoiceNumber, cardFeeCents } from './invoices.js';
 import { invoicePdfUrl } from '../lib/invoiceLinks.js';
 
+// ── Money un-archives a quote ────────────────────────────────────────────
+// The non-responsive sweeper archives a quote that goes quiet for 7 days,
+// and the archive is how a quote leaves every live view: the quotes list,
+// the open-jobs board and the dashboard tiles all filter archived_at IS
+// NULL. That was fine while archiving and paying were mutually exclusive —
+// but the customer can pay the link in the quote email at any time, and
+// nothing on the payment side ever cleared the flag.
+//
+// So an archived quote that got paid became an invisible order: real money
+// in, work owed, no row anywhere, no way to mark it ready for pickup.
+// Seth Lee's #308 was archived 06:45 and paid 16:53 the same day (Doc,
+// 2026-12-02); Dr. Ponder's #269 did the same thing a fortnight earlier.
+//
+// Every statement below that records a payment against a quote carries
+// this fragment. Payment is the strongest possible signal that a quote is
+// live work, so it outranks any archive, whoever filed it.
+const UNARCHIVE_ON_PAYMENT = 'archived_at = NULL, archive_reason = NULL';
+
 // ── Store promo codes ────────────────────────────────────────────────────
 // Store checkouts used to set `allow_promotion_codes: true`, which is an
 // account-wide switch: every promotion code on the TSB Stripe account was
@@ -1522,7 +1540,8 @@ async function handleCheckoutSessionCompleted(session) {
         // no paid-in-full confirmation.
         const result = await pool.query(
           `UPDATE quotes SET
-            deposit_amount = LEAST(estimated_price, COALESCE(deposit_amount, 0) + $2)
+            deposit_amount = LEAST(estimated_price, COALESCE(deposit_amount, 0) + $2),
+            ${UNARCHIVE_ON_PAYMENT}
           WHERE id = $1 AND balance_paid_at IS NULL
           RETURNING *`,
           [quoteId, netTotalCents / 100]
@@ -1568,7 +1587,8 @@ async function handleCheckoutSessionCompleted(session) {
             accepted_at = COALESCE(accepted_at, NOW()),
             deposit_amount = estimated_price,
             balance_paid_at = NOW(),
-            accept_token = COALESCE(accept_token, $2)
+            accept_token = COALESCE(accept_token, $2),
+            ${UNARCHIVE_ON_PAYMENT}
           WHERE id = $1
           RETURNING *`,
           [quoteId, newToken],
@@ -1595,7 +1615,8 @@ async function handleCheckoutSessionCompleted(session) {
             status = 'accepted',
             accepted_at = NOW(),
             deposit_amount = $1,
-            accept_token = COALESCE(accept_token, $3)
+            accept_token = COALESCE(accept_token, $3),
+            ${UNARCHIVE_ON_PAYMENT}
           WHERE id = $2
           RETURNING *`,
           [netTotalCents / 100, quoteId, newToken]
@@ -2092,7 +2113,8 @@ router.get('/success', async (req, res, next) => {
              accepted_at = COALESCE(accepted_at, NOW()),
              deposit_amount = estimated_price,
              balance_paid_at = COALESCE(balance_paid_at, NOW()),
-             accept_token = COALESCE(accept_token, $2)
+             accept_token = COALESCE(accept_token, $2),
+             ${UNARCHIVE_ON_PAYMENT}
            WHERE id = $1 AND (status != 'accepted' OR balance_paid_at IS NULL)
            RETURNING *`,
           [quoteId, newToken],
@@ -2118,7 +2140,8 @@ router.get('/success', async (req, res, next) => {
              status = 'accepted',
              accepted_at = NOW(),
              deposit_amount = $1,
-             accept_token = COALESCE(accept_token, $3)
+             accept_token = COALESCE(accept_token, $3),
+             ${UNARCHIVE_ON_PAYMENT}
            WHERE id = $2 AND status != 'accepted'
            RETURNING *`,
           [fbNetCents / 100, quoteId, newToken],
