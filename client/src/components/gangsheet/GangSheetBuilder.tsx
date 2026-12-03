@@ -256,6 +256,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
   const [sheetLengthFt, setSheetLengthFt] = useState(1);
   const [designCount, setDesignCount] = useState(0);
   const [fitError, setFitError] = useState<string | null>(null);
+  const [fitNotice, setFitNotice] = useState<{ from: number; to: number } | null>(null);
   // Set when the declared sheet length exceeds what the designs need —
   // blank feet are paid-for film, so we offer a one-tap trim.
   const [trimSuggestFt, setTrimSuggestFt] = useState<number | null>(null);
@@ -1020,6 +1021,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
         return false;
       }
       setSheetLengthFt(neededFt);
+      setFitNotice({ from: declaredFt, to: neededFt });
       // A manual shrink attempt that got bumped back would otherwise look
       // like a dead button — say why the sheet can't get shorter.
       if (opts.manual && neededFt > declaredFt) {
@@ -1033,7 +1035,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
     const contentFt = objects.length > 0
       ? Math.max(1, Math.ceil(pxToFeet(maxY + spacingPx)))
       : 1;
-    setTrimSuggestFt(sheetLengthFt > contentFt ? contentFt : null);
+    setTrimSuggestFt(declaredFt > contentFt ? contentFt : null);
     setFitError(null);
     return true;
   }
@@ -1559,8 +1561,8 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
       count++;
     }
 
-    const ft = Math.max(1, Math.ceil(pxToFeet(maxY + spacingPx)));
-    setSheetLengthFt(ft);
+    const ft = Math.max(configLimits.minFt, Math.ceil(pxToFeet(maxY + spacingPx)));
+    setSheetLengthFt(prev => Math.max(prev, ft));
     setDesignCount(count);
   }
 
@@ -2592,7 +2594,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
 
         {/* Auto layout + spacing between designs */}
         <button onClick={autoLayout} className="hidden sm:flex items-center gap-1 px-3 py-1.5 bg-blue-50 text-blue-700 text-xs font-medium rounded-lg hover:bg-blue-100">
-          <Layout className="w-3 h-3" /> Auto Layout
+          <Layout className="w-3 h-3" /> Auto-fit layout
         </button>
         <label className="hidden sm:flex items-center gap-1.5 text-xs text-gray-600" title="Gap between designs when auto-placing/arranging — re-run Auto Layout after changing">
           Gap
@@ -2836,6 +2838,13 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
       <div className="flex flex-1 overflow-hidden">
         {/* ── Canvas Area ──────────────────────────────────────────────── */}
         <div className="flex-1 flex flex-col overflow-hidden">
+          {fitNotice && !fitError && (
+            <div role="status" className="bg-blue-50 border-b border-blue-200 text-blue-900 text-xs px-3 py-2 flex flex-wrap items-center gap-2 flex-shrink-0">
+              <span className="flex-1">All copies need more film. Length increased from {fitNotice.from} ft to {fitNotice.to} ft. Artwork size and quantity unchanged.</span>
+              <button onClick={() => { setFitNotice(null); void autoLayout(); }} className="rounded-lg bg-blue-700 px-3 py-2 font-bold text-white">Auto-fit layout</button>
+              <button onClick={() => setFitNotice(null)} className="px-2 py-2">Dismiss</button>
+            </div>
+          )}
           {fitError && (
             <div className="bg-red-50 border-b border-red-200 text-red-800 text-sm px-4 py-2 flex items-center gap-2 flex-shrink-0">
               <span className="font-semibold">⚠ Doesn't fit:</span>
@@ -2850,7 +2859,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
                 ({sheetLengthFt - trimSuggestFt} ft blank).
               </span>
               <button
-                onClick={() => { setSheetLengthFt(trimSuggestFt); setTrimSuggestFt(null); }}
+                onClick={() => { updateSheetLength(trimSuggestFt); setTrimSuggestFt(null); }}
                 className="rounded-lg bg-amber-600 px-3 py-1 text-xs font-bold text-white hover:bg-amber-700"
               >
                 Trim to {trimSuggestFt} ft
@@ -2985,7 +2994,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
                       <button onClick={() => updateSheetLength(sheetLengthFt + 1)} className="w-9 h-9 md:w-6 md:h-6 rounded bg-white border border-gray-200 text-gray-600 flex items-center justify-center text-sm md:text-xs hover:bg-gray-100">+</button>
                     </div>
                   </label>
-                  <p className="text-[10px] text-gray-400">{sheetWidthIn}&quot; wide · length {configLimits.minFt}–{BUILDER_MAX_FT} ft, sold in 1 ft (12&quot;) steps. Set the length manually — if your graphics don&apos;t fit you&apos;ll get a warning.</p>
+                  <p className="text-[10px] text-gray-400">{sheetWidthIn}&quot; wide · length {configLimits.minFt}–{BUILDER_MAX_FT} ft, sold in 1 ft (12&quot;) steps. Length grows automatically when copies need more film. Auto-fit arranges copies without shrinking artwork.</p>
                 </div>
 
                 {/* Design list */}
@@ -3467,7 +3476,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
           <Plus className="w-3 h-3" /> Add
         </button>
         <button onClick={autoLayout} className="flex items-center gap-1 px-3 py-2 bg-blue-50 text-blue-700 text-xs font-medium rounded-lg whitespace-nowrap flex-shrink-0">
-          <Layout className="w-3 h-3" /> Layout
+          <Layout className="w-3 h-3" /> Auto-fit
         </button>
         <button
           onClick={handleSave}
