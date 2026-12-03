@@ -48,6 +48,10 @@ swap('clarity',
   /\s*<!-- Microsoft Clarity[\s\S]*?<\/script>/, '');
 swap('umami',
   /\s*<!-- Umami[\s\S]*?<script defer src="\/stats-script\.js"[^>]*><\/script>/, '');
+// TSB's ad account must not receive APC traffic. Matches the comment
+// through the end of the snippet's script tag.
+swap('meta-pixel',
+  /\s*<!-- Meta Pixel[\s\S]*?TSB_META_PIXEL_ID[\s\S]*?<\/script>/, '');
 
 // ── Favicon ──────────────────────────────────────────────────────────────
 swap('favicon',

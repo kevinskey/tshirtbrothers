@@ -40,6 +40,35 @@
          nginx routes to umami ahead of the /api/ → :3001 app proxy. -->
     <script defer src="/stats-script.js" data-website-id="e97d0969-61d8-49ca-858f-0ef25b8241b6"></script>
 
+    <!-- Meta Pixel — conversion tracking for the Instagram/Facebook ads.
+         Pixel id comes from Events Manager (business.facebook.com/events_manager).
+         Until TSB_META_PIXEL_ID is filled in, this block does nothing at
+         all: no script fetched, no fbq defined, no request to Meta. Never
+         guess an id — a valid-looking wrong one sends our customers'
+         browsing to somebody else's ad account.
+
+         Fires PageView on load, which is what attributes an ad click to
+         the landing page. Deeper events (Purchase at checkout, Lead on a
+         quote request) are a separate job — this is the base install.
+
+         The sister-brand shells (scripts/make-cgc-shell.mjs and friends)
+         strip this block the same way they strip GA, Clarity and Umami:
+         CGC, APC and LHT must not report into TSB's ad account. If you
+         edit the markup here, update the meta-pixel pattern in all three
+         or their builds fail loudly. -->
+    <script>
+      var TSB_META_PIXEL_ID = '';
+      if (TSB_META_PIXEL_ID) {
+        !function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?
+        n.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;
+        n.push=n;n.loaded=!0;n.version='2.0';n.queue=[];t=b.createElement(e);t.async=!0;
+        t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,
+        document,'script','https://connect.facebook.net/en_US/fbevents.js');
+        fbq('init', TSB_META_PIXEL_ID);
+        fbq('track', 'PageView');
+      }
+    </script>
+
     <link rel="icon" href="/favicon.ico" sizes="48x48" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
