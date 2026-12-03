@@ -1404,7 +1404,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
         });
       }
     }
-    const result = packDesigns(items, undefined, spacingPx);
+    const result = packDesigns(items, sheetWidthPx, spacingPx);
 
     // Map placements back to fabric objects
     const byDesign: Record<string, any[]> = {};
@@ -1465,7 +1465,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
       const dm = baseDims[d.id]!;
       const swap = swapIds.has(d.id);
       return { id: d.id, width: swap ? dm.h : dm.w, height: swap ? dm.w : dm.h, quantity: d.quantity };
-    }), undefined, spacingPx);
+    }), sheetWidthPx, spacingPx);
     const swapCandidates = new Set(designs.filter(wantsSwap).map((d) => d.id));
     let rotated = new Set<string>();
     if (swapCandidates.size > 0) {
@@ -1519,7 +1519,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
       };
     });
 
-    const result = packDesigns(items, undefined, spacingPx);
+    const result = packDesigns(items, sheetWidthPx, spacingPx);
 
     // Reposition all objects. Canvas grows visually via checkFit(); the
     // user's declared sheet length (sheetLengthFt) is NOT changed — if the
