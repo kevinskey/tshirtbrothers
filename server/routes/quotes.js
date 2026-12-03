@@ -378,6 +378,44 @@ function withOrderMoney(row) {
   return { ...rest, money: resolveOrderMoney(row, invoiceRows || []) };
 }
 
+
+router.get('/admin/referral-analytics', authenticate, adminOnly, async (req, res, next) => {
+  try {
+    const days = [30, 90, 365].includes(Number(req.query.days)) ? Number(req.query.days) : 30;
+    const allowed = new Set(['chatgpt','perplexity','gemini','copilot','claude','other_ai','google_ai','google_search','google_maps','organic_search','social','referral','direct','repeat','drove_by','shirt','other']);
+    const groups = new Map();
+    const bucket = key => {
+      const channel = allowed.has(key) ? key : 'unknown';
+      if (!groups.has(channel)) groups.set(channel, { channel, sessions: 0, quotes: 0, completed: 0, paid: 0, collected: 0 });
+      return groups.get(channel);
+    };
+    const visits = await pool.query(`SELECT data->>'channel' AS channel, count(*)::int AS sessions
+      FROM activity_events WHERE event = 'discovery_source'
+      AND created_at >= NOW() - $1::int * INTERVAL '1 day' GROUP BY 1`, [days]);
+    for (const row of visits.rows) bucket(row.channel).sessions += row.sessions;
+    const quotes = await pool.query(`SELECT quotes.id, quotes.status, quotes.estimated_price,
+      quotes.deposit_amount, quotes.accepted_at, quotes.balance_paid_at, a.reported, a.detected,
+      COALESCE((SELECT json_agg(json_build_object('status', i.status, 'total', i.total,
+      'amount_paid', i.amount_paid, 'amount_due', i.amount_due)) FROM invoices i
+      WHERE i.quote_id = quotes.id), '[]'::json) AS invoice_rows
+      FROM quotes LEFT JOIN LATERAL (
+        SELECT data->>'self_reported' AS reported, data->>'detected_channel' AS detected
+        FROM activity_events WHERE event = 'quote_attribution'
+        AND data->>'quote_id' = quotes.id::text AND lower(email) = lower(quotes.customer_email)
+        ORDER BY created_at DESC LIMIT 1
+      ) a ON TRUE WHERE quotes.created_at >= NOW() - $1::int * INTERVAL '1 day'`, [days]);
+    for (const q of quotes.rows) {
+      const row = bucket(q.reported || q.detected);
+      const money = resolveOrderMoney(q, q.invoice_rows);
+      row.quotes++;
+      if (q.status === 'completed') row.completed++;
+      if (money.collected > 0) row.paid++;
+      row.collected += Math.round(money.collected * 100);
+    }
+    res.json({ days, channels: [...groups.values()].map(row => ({ ...row, collected: row.collected / 100 })) });
+  } catch (err) { next(err); }
+});
+
 router.get('/', authenticate, adminOnly, async (req, res, next) => {
   try {
     const { status, search, sort } = req.query;

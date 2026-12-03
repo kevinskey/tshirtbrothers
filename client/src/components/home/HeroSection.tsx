@@ -34,17 +34,17 @@ export default function HeroSection() {
         {/* lg+: auto-sized columns pulled to the center with a fixed gap —
             stretching two 50% columns across the full container left a huge
             dead zone between the text and the collage on wide screens. */}
-        <div className="mx-auto max-w-7xl pl-4 sm:pl-6 lg:pl-8 lg:pr-8 grid grid-cols-[1.1fr_1fr] sm:grid-cols-2 lg:grid-cols-[auto_auto] lg:justify-center lg:gap-20 xl:gap-28 items-center gap-2 sm:gap-6">
-          <div className="py-6 sm:py-10 lg:py-14">
+        <div className="mx-auto max-w-7xl pl-4 sm:pl-6 lg:pl-8 lg:pr-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[auto_auto] lg:justify-center lg:gap-20 xl:gap-28 items-center gap-2 sm:gap-6">
+          <div className="py-6 pr-4 sm:pr-0 sm:py-10 lg:py-14">
             <h1
-              className="text-[26px] leading-[1.05] sm:text-5xl lg:text-[52px] tracking-tight"
+              className="text-[clamp(20px,7vw,36px)] leading-[1.05] sm:text-[clamp(24px,3.6vw,48px)] lg:text-[52px] tracking-tight"
               style={{ fontFamily: "'Inter', system-ui, sans-serif", fontWeight: 900, color: NAVY }}
             >
-              Custom Apparel<br />
-              <span className="text-orange-600">Made Easy.</span>
+              <span className="whitespace-nowrap">Custom T-Shirts</span><br />
+              <span className="text-orange-600 whitespace-nowrap">Same-Day &amp; Rush.</span>
             </h1>
             <p className="mt-2 sm:mt-3 text-sm sm:text-lg lg:text-xl text-gray-700">
-              Quality printing. Fast turnaround.<br className="hidden sm:block" /> No minimums.
+              Serving Atlanta from Fairburn, GA. Same-day printing subject to availability. No minimums.
             </p>
 
             {/* Trust row lives in the left column on sm+ only — on phones the
@@ -53,7 +53,7 @@ export default function HeroSection() {
             <div className="mt-6 hidden sm:grid grid-cols-3 max-w-md divide-x divide-gray-300 text-center">
               <div className="px-1.5 sm:px-2">
                 <Truck className="h-5 w-5 sm:h-7 sm:w-7 mx-auto text-gray-800" />
-                <p className="mt-1 text-[10px] sm:text-sm text-gray-600 leading-tight">1–10 Day<br />Turnaround</p>
+                <p className="mt-1 text-[10px] sm:text-sm text-gray-600 leading-tight">Rush Orders<br />Available</p>
               </div>
               <div className="px-1.5 sm:px-2">
                 <Tag className="h-5 w-5 sm:h-7 sm:w-7 mx-auto text-gray-800" />
@@ -70,7 +70,7 @@ export default function HeroSection() {
           </div>
 
           {/* Collage — bleeds to the right edge like the mock */}
-          <div className="self-end">
+          <div className="hidden sm:block self-end">
             <img
               src={COLLAGE}
               alt="Custom printed t-shirt, hoodie, and cap by TShirt Brothers"
@@ -87,7 +87,7 @@ export default function HeroSection() {
         <div className="sm:hidden mx-auto max-w-7xl px-4 pb-4 grid grid-cols-3 divide-x divide-gray-300 text-center">
           <div className="px-2">
             <Truck className="h-5 w-5 mx-auto text-gray-800" />
-            <p className="mt-1 text-[11px] text-gray-600 leading-tight">1–10 Day<br />Turnaround</p>
+            <p className="mt-1 text-[11px] text-gray-600 leading-tight">Rush Orders<br />Available</p>
           </div>
           <div className="px-2">
             <Tag className="h-5 w-5 mx-auto text-gray-800" />
@@ -132,6 +132,8 @@ export default function HeroSection() {
           </Link>
         </div>
 
+        <Link to="/shirts-for/rush-orders" className="mt-3 flex items-center justify-center gap-2 rounded-xl border border-orange-300 bg-orange-50 px-4 py-3 text-sm font-bold text-orange-800 hover:bg-orange-100"><Clock className="h-4 w-4" /> Need shirts today? Explore rush printing <ChevronRight className="h-4 w-4" /></Link>
+
         {/* ── Shop by category ────────────────────────────────────────── */}
         <div className="mt-3 sm:mt-4 grid grid-cols-3 sm:grid-cols-6 gap-2.5 sm:gap-3">
           {CATEGORY_TILES.map((c) => (
@@ -151,7 +153,7 @@ export default function HeroSection() {
           style={{ background: NAVY }}>
           <span className="flex items-center gap-2"><Users className="h-4 w-4" /> No Minimums</span>
           <span className="flex items-center gap-2"><Truck className="h-4 w-4" /> Nationwide Shipping</span>
-          <span className="flex items-center gap-2"><Clock className="h-4 w-4" /> 1–10 Day Turnaround</span>
+          <span className="flex items-center gap-2"><Clock className="h-4 w-4" /> Rush Orders Available</span>
         </div>
 
         <p className="mt-3 flex items-center justify-center gap-1.5 text-sm text-gray-600">

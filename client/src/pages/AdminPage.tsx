@@ -3893,6 +3893,7 @@ export default function AdminPage() {
             own Quotes section (Kevin, 2026-09-09: "Quotes should have a
             link and not be included in dashboard"). */}
         {activeSection === 'dashboard' && <ShopStatusCard />}
+        {activeSection === 'dashboard' && <ReferralAnalyticsCard />}
         {activeSection === 'dashboard' && (
           <OpsDashboard
             onOpenQuotes={(filter) => {
@@ -13543,5 +13544,49 @@ function ShareMockupModal({
         </div>
       </div>
     </div>
+  );
+}
+
+type ReferralRow = { channel: string; sessions: number; quotes: number; completed: number; paid: number; collected: number };
+function ReferralAnalyticsCard() {
+  const [days, setDays] = useState(30);
+  const query = useQuery({
+    queryKey: ['admin', 'referral-analytics', days],
+    queryFn: async (): Promise<{ days: number; channels: ReferralRow[] }> => {
+      const response = await fetch('/api/quotes/admin/referral-analytics?days=' + days, {
+        headers: { Authorization: 'Bearer ' + (localStorage.getItem('tsb_token') || '') },
+      });
+      if (!response.ok) throw new Error('Unable to load referral analytics');
+      return response.json();
+    },
+    refetchInterval: 60000,
+  });
+  const rows = query.data?.channels || [];
+  const ai = rows.filter(r => ['chatgpt','perplexity','gemini','copilot','claude','other_ai','google_ai'].includes(r.channel));
+  const chat = rows.find(r => r.channel === 'chatgpt');
+  const dollars = (n: number) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+  const labels: Record<string, string> = { chatgpt: 'ChatGPT', google_ai: 'Google AI', copilot: 'Microsoft Copilot', other_ai: 'Other AI', organic_search: 'Organic search', google_search: 'Google search', google_maps: 'Google Maps', unknown: 'Unknown' };
+  return (
+    <section className="my-4 rounded-xl border bg-white p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-bold text-lg">AI Referral Analytics</h2>
+        <select aria-label="Referral reporting period" className="rounded-lg border p-2 text-sm" value={days} onChange={e => setDays(Number(e.target.value))}>
+          <option value={30}>Last 30 days</option><option value={90}>Last 90 days</option><option value={365}>Last year</option>
+        </select>
+      </div>
+      {query.isLoading ? <p className="py-4 text-sm">Loading referral data…</p> : query.isError ? <button className="py-4 text-red-700 text-sm" onClick={() => query.refetch()}>Could not load referral data. Retry</button> : <>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 my-3">
+          {[['ChatGPT sessions', chat?.sessions || 0], ['ChatGPT quotes', chat?.quotes || 0], ['ChatGPT collected', dollars(chat?.collected || 0)], ['All AI collected', dollars(ai.reduce((sum,r) => sum + r.collected, 0))]].map(([label,value]) => <div key={String(label)} className="rounded-lg bg-gray-50 p-3"><p className="text-xs text-gray-600">{label}</p><p className="font-bold text-lg">{value}</p></div>)}
+        </div>
+        <div className="space-y-2">
+          {[...rows].sort((a,b) => b.collected - a.collected || b.quotes - a.quotes).map(r => <div key={r.channel} className="border rounded-lg p-3">
+            <div className="flex justify-between gap-2 font-semibold text-sm"><span className="capitalize">{labels[r.channel] || r.channel.replace(/_/g, ' ')}</span><span>{dollars(r.collected)}</span></div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-2 text-xs text-gray-600"><span>{r.sessions} sessions</span><span>{r.quotes} quotes</span><span>{r.paid} paid</span><span>{r.completed} completed</span></div>
+          </div>)}
+          {!rows.length && <p className="text-sm text-gray-500">No referral activity recorded for this period.</p>}
+        </div>
+        <p className="mt-3 text-xs text-gray-500">Sessions are detected visits; quotes use customer-reported source first, then detected source. Collected amounts are lifetime payments for quotes created in the selected period, using existing order payment records. Untracked calls and other order paths may be missing.</p>
+      </>}
+    </section>
   );
 }

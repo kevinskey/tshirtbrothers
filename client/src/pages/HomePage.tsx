@@ -16,8 +16,8 @@ export default function HomePage() {
   return (
     <Layout>
       <Seo
-        title="Custom T-Shirt Printing in Atlanta · Screen Print, DTF, Embroidery · TShirt Brothers"
-        description="Custom t-shirts, hoodies, and apparel printed in Atlanta. Screen printing, DTF, embroidery — no minimums, 2–7 day turnaround, free local pickup in Fairburn, GA."
+        title="Same-Day & Rush Custom T-Shirt Printing in Atlanta | TShirt Brothers"
+        description="Need custom shirts today? TShirt Brothers offers rush custom apparel printing, DTF transfers and embroidery in Fairburn, serving metro Atlanta. Same-day printing subject to availability. No minimums; local pickup."
         path="/"
         alternates={{ en: '/', es: '/es', 'x-default': '/' }}
       />

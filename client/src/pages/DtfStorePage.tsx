@@ -512,18 +512,18 @@ export default function DtfStorePage() {
         {/* Single column on phones — the vertical ribbon squeezed the copy
             into a sliver at 390px; it returns beside the text from sm up. */}
         <div className="container mx-auto grid max-w-5xl grid-cols-1 items-stretch gap-6 px-4 sm:grid-cols-[1fr_auto] sm:gap-10">
-          <div className="py-10 sm:py-14">
+          <div className="py-5 sm:py-14">
             <p className="text-[11px] sm:text-xs font-bold uppercase tracking-[0.25em] text-orange-400">
               DTF transfers · printed in Atlanta
             </p>
             <h1
-              className="mt-2 font-display text-4xl font-bold uppercase leading-[0.95] tracking-tight sm:text-6xl"
+              className="mt-2 font-display text-2xl font-bold uppercase leading-tight tracking-tight sm:text-6xl"
               style={{ fontWeight: 900 }}
             >
               We print DTF.
               <span className="block text-orange-500">By the foot.</span>
             </h1>
-            <p className="mt-4 max-w-md text-sm leading-relaxed text-gray-300 sm:text-base">
+            <p className="mt-2 sm:mt-4 max-w-md text-sm leading-relaxed text-gray-300 sm:text-base">
               {heroWidths}-inch gang sheets at 300 DPI with white-ink underbase, hot-peel film
               {heroRate && <>, from <strong className="text-white">{heroRate}/ft</strong></>}.
             </p>
@@ -532,10 +532,10 @@ export default function DtfStorePage() {
                 as a ghost-outline second button it went unnoticed. Each
                 button carries its own one-line "is this me?" caption, so
                 the choice needs no explanatory card repeating it below. */}
-            <div className="mt-6 grid max-w-md gap-3 sm:grid-cols-2">
+            <div className="mt-4 sm:mt-6 grid max-w-md gap-2 sm:gap-3 sm:grid-cols-2">
               <Link
                 to="/dtf/builder"
-                className="group rounded-xl bg-orange-600 px-5 py-4 text-left shadow-lg shadow-orange-900/30 transition hover:bg-orange-700"
+                className="group rounded-xl bg-orange-600 px-4 py-3 sm:px-5 sm:py-4 text-left shadow-lg shadow-orange-900/30 transition hover:bg-orange-700"
               >
                 <span className="flex items-center gap-2 text-sm font-bold text-white">
                   <LayoutGrid className="h-4 w-4 flex-shrink-0" />
@@ -548,7 +548,7 @@ export default function DtfStorePage() {
               </Link>
               <a
                 href="#upload"
-                className="group rounded-xl border-2 border-gray-600 px-5 py-4 text-left transition hover:border-gray-400"
+                className="group rounded-xl border-2 border-gray-600 px-4 py-3 sm:px-5 sm:py-4 text-left transition hover:border-gray-400"
               >
                 <span className="flex items-center gap-2 text-sm font-bold text-gray-100">
                   <Upload className="h-4 w-4 flex-shrink-0" />
@@ -560,7 +560,7 @@ export default function DtfStorePage() {
                 </span>
               </a>
             </div>
-            <p className="mt-6 font-mono text-[11px] uppercase tracking-wider text-gray-500">
+            <p className="hidden sm:block mt-6 font-mono text-[11px] uppercase tracking-wider text-gray-500">
               300 DPI · hot peel · pickup in Fairburn or ships nationwide
             </p>
           </div>
@@ -631,7 +631,7 @@ export default function DtfStorePage() {
         </div>
       </section>
 
-      <main id="order" className="container mx-auto max-w-4xl px-4 py-6 pb-28 lg:pb-10 scroll-mt-24">
+      <main id="order" className="container mx-auto max-w-4xl px-4 py-4 sm:py-6 scroll-mt-40">
         {configLoading && (
           <div className="flex items-center justify-center py-20 text-gray-400">
             <Loader2 className="h-6 w-6 animate-spin" />
@@ -1103,12 +1103,11 @@ export default function DtfStorePage() {
         )}
       </main>
 
-      {/* ── Price summary — sticks to the bottom of the viewport on mobile,
-          sits inline in normal flow on lg+. ── */}
+      {/* Price summary stays inline after the order form on all screens. */}
       {config && lengthFt !== null && tier !== null && (
-        <div className="sticky bottom-0 z-30 border-t-2 border-orange-200 bg-white/95 backdrop-blur px-4 py-3 shadow-[0_-4px_12px_rgba(0,0,0,0.06)] lg:static lg:border-t-0 lg:bg-transparent lg:shadow-none lg:px-0 lg:py-0">
+        <div className="px-4 pb-6 lg:px-0">
           <div className="container mx-auto max-w-4xl lg:px-4 lg:pb-10">
-            <div className="rounded-2xl border-2 border-orange-500 bg-white p-4 sm:p-5 shadow-sm">
+            <div className="rounded-xl border border-gray-200 bg-white p-3 sm:p-5">
               <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-sm text-gray-700">
                 <span>{lengthFt} ft × {money(rateCents)} = <strong className="text-gray-900">{money(lineTotalCents)}</strong></span>
                 {shippingCents > 0 && <span>Shipping: {money(shippingCents)}</span>}
@@ -1119,20 +1118,20 @@ export default function DtfStorePage() {
                   <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" /> {checkoutError}
                 </p>
               )}
-              <button
+              {(canCheckout || checkingOut) && <button
                 type="button"
                 onClick={handleCheckout}
                 disabled={!canCheckout}
                 className="mt-3 w-full rounded-xl bg-orange-600 px-6 py-3.5 text-base font-bold text-white hover:bg-orange-700 disabled:opacity-50 disabled:cursor-not-allowed transition"
               >
                 {checkingOut ? 'Redirecting to checkout…' : 'Checkout'}
-              </button>
+              </button>}
               {shopClosed ? (
                 <p className="mt-2 text-center text-xs text-amber-800">
                   {config?.closure?.message ?? "We're closed right now."}
                 </p>
               ) : !checkingOut && !uploading && missing.length > 0 && (
-                <p className="mt-2 text-center text-xs text-gray-500">Still needed: {missing.join(', ')}</p>
+                <p className="mt-2 text-center text-xs text-gray-500">To checkout, complete: {missing.join(', ')}</p>
               )}
             </div>
           </div>

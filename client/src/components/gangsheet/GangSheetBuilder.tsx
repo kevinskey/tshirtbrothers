@@ -152,13 +152,10 @@ function isUpstreamUnavailable(err: unknown): boolean {
 // Packing dimensions for a design: the visible art size in px plus the
 // offset from the file's top-left corner to the art's top-left corner.
 function packDims(d: DesignItem) {
-  const t = d.trim;
-  return {
-    w: inchesToPx(d.printWidthInches * (t?.w ?? 1)),
-    h: inchesToPx(d.printHeightInches * (t?.h ?? 1)),
-    offX: inchesToPx(d.printWidthInches * (t?.x ?? 0)),
-    offY: inchesToPx(d.printHeightInches * (t?.y ?? 0)),
-  };
+  // Server composition requires the entire source rectangle inside the film.
+  // Upload already trims transparent padding; never subtract trim offsets
+  // from packed coordinates because that can create negative positions.
+  return { w: inchesToPx(d.printWidthInches), h: inchesToPx(d.printHeightInches), offX: 0, offY: 0 };
 }
 
 function getToken() { return localStorage.getItem('tsb_token') || ''; }
@@ -256,6 +253,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
   const [sheetLengthFt, setSheetLengthFt] = useState(1);
   const [designCount, setDesignCount] = useState(0);
   const [fitError, setFitError] = useState<string | null>(null);
+  const [fitNotice, setFitNotice] = useState<{ from: number; to: number } | null>(null);
   // Set when the declared sheet length exceeds what the designs need —
   // blank feet are paid-for film, so we offer a one-tap trim.
   const [trimSuggestFt, setTrimSuggestFt] = useState<number | null>(null);
@@ -1020,6 +1018,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
         return false;
       }
       setSheetLengthFt(neededFt);
+      setFitNotice({ from: declaredFt, to: neededFt });
       // A manual shrink attempt that got bumped back would otherwise look
       // like a dead button — say why the sheet can't get shorter.
       if (opts.manual && neededFt > declaredFt) {
@@ -1033,7 +1032,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
     const contentFt = objects.length > 0
       ? Math.max(1, Math.ceil(pxToFeet(maxY + spacingPx)))
       : 1;
-    setTrimSuggestFt(sheetLengthFt > contentFt ? contentFt : null);
+    setTrimSuggestFt(declaredFt > contentFt ? contentFt : null);
     setFitError(null);
     return true;
   }
@@ -1365,7 +1364,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
     const canvas = fabricRef.current;
     if (!canvas) return;
     const objects = canvas.getObjects().filter(o => !(o as any).data?.isGrid);
-    if (objects.length < 2) return;
+    if (objects.length === 0) return;
     const rects = objects.map((o) => ({
       obj: o,
       left: o.left || 0,
@@ -1373,7 +1372,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
       right: (o.left || 0) + (o.getScaledWidth?.() || 0),
       bottom: (o.top || 0) + (o.getScaledHeight?.() || 0),
     }));
-    let hasOverlap = false;
+    let hasOverlap = rects.some(r => r.left < 0 || r.top < 0 || r.right > sheetWidthPx);
     outer: for (let i = 0; i < rects.length; i++) {
       for (let j = i + 1; j < rects.length; j++) {
         const a = rects[i]!;
@@ -1402,7 +1401,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
         });
       }
     }
-    const result = packDesigns(items, undefined, spacingPx);
+    const result = packDesigns(items, sheetWidthPx, spacingPx);
 
     // Map placements back to fabric objects
     const byDesign: Record<string, any[]> = {};
@@ -1463,7 +1462,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
       const dm = baseDims[d.id]!;
       const swap = swapIds.has(d.id);
       return { id: d.id, width: swap ? dm.h : dm.w, height: swap ? dm.w : dm.h, quantity: d.quantity };
-    }), undefined, spacingPx);
+    }), sheetWidthPx, spacingPx);
     const swapCandidates = new Set(designs.filter(wantsSwap).map((d) => d.id));
     let rotated = new Set<string>();
     if (swapCandidates.size > 0) {
@@ -1517,7 +1516,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
       };
     });
 
-    const result = packDesigns(items, undefined, spacingPx);
+    const result = packDesigns(items, sheetWidthPx, spacingPx);
 
     // Reposition all objects. Canvas grows visually via checkFit(); the
     // user's declared sheet length (sheetLengthFt) is NOT changed — if the
@@ -1559,8 +1558,8 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
       count++;
     }
 
-    const ft = Math.max(1, Math.ceil(pxToFeet(maxY + spacingPx)));
-    setSheetLengthFt(ft);
+    const ft = Math.max(configLimits.minFt, Math.ceil(pxToFeet(maxY + spacingPx)));
+    setSheetLengthFt(prev => Math.max(prev, ft));
     setDesignCount(count);
   }
 
@@ -2001,6 +2000,12 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
     const canvas = fabricRef.current;
     if (!canvas) {
       setCheckoutError('Canvas not ready — try again');
+      return;
+    }
+    // Repair out-of-bounds saved/manual placements before composing.
+    resolveOverlaps();
+    if (!checkFit()) {
+      setCheckoutError("Artwork does not fit the selected film. Choose a wider roll or split the order.");
       return;
     }
     // handleFileUpload's upload-to-Spaces call can fail (network blip, the
@@ -2592,7 +2597,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
 
         {/* Auto layout + spacing between designs */}
         <button onClick={autoLayout} className="hidden sm:flex items-center gap-1 px-3 py-1.5 bg-blue-50 text-blue-700 text-xs font-medium rounded-lg hover:bg-blue-100">
-          <Layout className="w-3 h-3" /> Auto Layout
+          <Layout className="w-3 h-3" /> Auto-fit layout
         </button>
         <label className="hidden sm:flex items-center gap-1.5 text-xs text-gray-600" title="Gap between designs when auto-placing/arranging — re-run Auto Layout after changing">
           Gap
@@ -2836,6 +2841,13 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
       <div className="flex flex-1 overflow-hidden">
         {/* ── Canvas Area ──────────────────────────────────────────────── */}
         <div className="flex-1 flex flex-col overflow-hidden">
+          {fitNotice && !fitError && (
+            <div role="status" className="bg-blue-50 border-b border-blue-200 text-blue-900 text-xs px-3 py-2 flex flex-wrap items-center gap-2 flex-shrink-0">
+              <span className="flex-1">All copies need more film. Length increased from {fitNotice.from} ft to {fitNotice.to} ft. Artwork size and quantity unchanged.</span>
+              <button onClick={() => { setFitNotice(null); void autoLayout(); }} className="rounded-lg bg-blue-700 px-3 py-2 font-bold text-white">Auto-fit layout</button>
+              <button onClick={() => setFitNotice(null)} className="px-2 py-2">Dismiss</button>
+            </div>
+          )}
           {fitError && (
             <div className="bg-red-50 border-b border-red-200 text-red-800 text-sm px-4 py-2 flex items-center gap-2 flex-shrink-0">
               <span className="font-semibold">⚠ Doesn't fit:</span>
@@ -2850,7 +2862,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
                 ({sheetLengthFt - trimSuggestFt} ft blank).
               </span>
               <button
-                onClick={() => { setSheetLengthFt(trimSuggestFt); setTrimSuggestFt(null); }}
+                onClick={() => { updateSheetLength(trimSuggestFt); setTrimSuggestFt(null); }}
                 className="rounded-lg bg-amber-600 px-3 py-1 text-xs font-bold text-white hover:bg-amber-700"
               >
                 Trim to {trimSuggestFt} ft
@@ -2985,7 +2997,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
                       <button onClick={() => updateSheetLength(sheetLengthFt + 1)} className="w-9 h-9 md:w-6 md:h-6 rounded bg-white border border-gray-200 text-gray-600 flex items-center justify-center text-sm md:text-xs hover:bg-gray-100">+</button>
                     </div>
                   </label>
-                  <p className="text-[10px] text-gray-400">{sheetWidthIn}&quot; wide · length {configLimits.minFt}–{BUILDER_MAX_FT} ft, sold in 1 ft (12&quot;) steps. Set the length manually — if your graphics don&apos;t fit you&apos;ll get a warning.</p>
+                  <p className="text-[10px] text-gray-400">{sheetWidthIn}&quot; wide · length {configLimits.minFt}–{BUILDER_MAX_FT} ft, sold in 1 ft (12&quot;) steps. Length grows automatically when copies need more film. Auto-fit arranges copies without shrinking artwork.</p>
                 </div>
 
                 {/* Design list */}
@@ -3467,7 +3479,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
           <Plus className="w-3 h-3" /> Add
         </button>
         <button onClick={autoLayout} className="flex items-center gap-1 px-3 py-2 bg-blue-50 text-blue-700 text-xs font-medium rounded-lg whitespace-nowrap flex-shrink-0">
-          <Layout className="w-3 h-3" /> Layout
+          <Layout className="w-3 h-3" /> Auto-fit
         </button>
         <button
           onClick={handleSave}
