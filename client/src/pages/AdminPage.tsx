@@ -13576,11 +13576,11 @@ function ReferralAnalyticsCard() {
       </div>
       {query.isLoading ? <p className="py-4 text-sm">Loading referral data…</p> : query.isError ? <button className="py-4 text-red-700 text-sm" onClick={() => query.refetch()}>Could not load referral data. Retry</button> : <>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2 my-3">
-          {[['ChatGPT sessions', chat?.sessions || 0], ['ChatGPT quotes', chat?.quotes || 0], ['ChatGPT collected', dollars(chat?.collected || 0)], ['All AI collected', dollars(ai.reduce((sum,r) => sum + r.collected, 0))]].map(([label,value]) => <div key={label} className="rounded-lg bg-gray-50 p-3"><p className="text-xs text-gray-600">{label}</p><p className="font-bold text-lg">{value}</p></div>)}
+          {[['ChatGPT sessions', chat?.sessions || 0], ['ChatGPT quotes', chat?.quotes || 0], ['ChatGPT collected', dollars(chat?.collected || 0)], ['All AI collected', dollars(ai.reduce((sum,r) => sum + r.collected, 0))]].map(([label,value]) => <div key={String(label)} className="rounded-lg bg-gray-50 p-3"><p className="text-xs text-gray-600">{label}</p><p className="font-bold text-lg">{value}</p></div>)}
         </div>
         <div className="space-y-2">
           {[...rows].sort((a,b) => b.collected - a.collected || b.quotes - a.quotes).map(r => <div key={r.channel} className="border rounded-lg p-3">
-            <div className="flex justify-between gap-2 font-semibold text-sm"><span className="capitalize">{labels[r.channel] || r.channel.replaceAll('_',' ')}</span><span>{dollars(r.collected)}</span></div>
+            <div className="flex justify-between gap-2 font-semibold text-sm"><span className="capitalize">{labels[r.channel] || r.channel.replace(/_/g, ' ')}</span><span>{dollars(r.collected)}</span></div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-2 text-xs text-gray-600"><span>{r.sessions} sessions</span><span>{r.quotes} quotes</span><span>{r.paid} paid</span><span>{r.completed} completed</span></div>
           </div>)}
           {!rows.length && <p className="text-sm text-gray-500">No referral activity recorded for this period.</p>}
