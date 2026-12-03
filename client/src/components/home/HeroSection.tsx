@@ -34,14 +34,14 @@ export default function HeroSection() {
         {/* lg+: auto-sized columns pulled to the center with a fixed gap —
             stretching two 50% columns across the full container left a huge
             dead zone between the text and the collage on wide screens. */}
-        <div className="mx-auto max-w-7xl pl-4 sm:pl-6 lg:pl-8 lg:pr-8 grid grid-cols-[1.1fr_1fr] sm:grid-cols-2 lg:grid-cols-[auto_auto] lg:justify-center lg:gap-20 xl:gap-28 items-center gap-2 sm:gap-6">
-          <div className="py-6 sm:py-10 lg:py-14">
+        <div className="mx-auto max-w-7xl pl-4 sm:pl-6 lg:pl-8 lg:pr-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[auto_auto] lg:justify-center lg:gap-20 xl:gap-28 items-center gap-2 sm:gap-6">
+          <div className="py-6 pr-4 sm:pr-0 sm:py-10 lg:py-14">
             <h1
-              className="text-[26px] leading-[1.05] sm:text-5xl lg:text-[52px] tracking-tight"
+              className="text-[clamp(20px,7vw,36px)] leading-[1.05] sm:text-[clamp(24px,3.6vw,48px)] lg:text-[52px] tracking-tight"
               style={{ fontFamily: "'Inter', system-ui, sans-serif", fontWeight: 900, color: NAVY }}
             >
-              Custom <span className="whitespace-nowrap">T-Shirts</span><br />
-              <span className="text-orange-600">Same-Day &amp; Rush.</span>
+              <span className="whitespace-nowrap">Custom T-Shirts</span><br />
+              <span className="text-orange-600 whitespace-nowrap">Same-Day &amp; Rush.</span>
             </h1>
             <p className="mt-2 sm:mt-3 text-sm sm:text-lg lg:text-xl text-gray-700">
               Serving Atlanta from Fairburn, GA. Same-day printing subject to availability. No minimums.
@@ -70,7 +70,7 @@ export default function HeroSection() {
           </div>
 
           {/* Collage — bleeds to the right edge like the mock */}
-          <div className="self-end">
+          <div className="hidden sm:block self-end">
             <img
               src={COLLAGE}
               alt="Custom printed t-shirt, hoodie, and cap by TShirt Brothers"
