@@ -34,10 +34,11 @@ export interface PackResult {
  */
 interface FreeRect { x: number; y: number; w: number; h: number }
 
-export function packDesigns(
+function packPass(
   items: PackItem[],
   sheetWidth: number = SHEET_WIDTH_PX,
-  spacing: number = DESIGN_SPACING_PX
+  spacing: number = DESIGN_SPACING_PX,
+  order: 'longest' | 'area' | 'height' | 'width' = 'longest'
 ): PackResult {
   // Expand items by quantity
   const expanded: { id: string; instanceIndex: number; width: number; height: number }[] = [];
@@ -52,8 +53,8 @@ export function packDesigns(
   }
 
   // Big first packs best: sort by the larger dimension, then area.
-  expanded.sort((a, b) =>
-    Math.max(b.width, b.height) - Math.max(a.width, a.height) || b.width * b.height - a.width * a.height);
+  const score = (a: typeof expanded[number]) => order === 'area' ? a.width * a.height : order === 'height' ? a.height : order === 'width' ? a.width : Math.max(a.width, a.height);
+  expanded.sort((a, b) => score(b) - score(a) || b.width * b.height - a.width * a.height);
 
   // The spacing trick: inflate every item by `spacing` on the right and
   // bottom, and widen the bin by one spacing so the rightmost column isn't
@@ -124,4 +125,16 @@ export function designsPerFoot(
   const across = Math.floor((sheetWidth - spacing) / (designWidth + spacing));
   const rows = Math.floor(3600 / (designHeight + spacing)); // 3600 = PX_PER_FOOT
   return Math.max(1, across * rows);
+}
+
+// Try several deterministic packing orders and retain the shortest layout.
+export function packDesigns(items: PackItem[], sheetWidth: number = SHEET_WIDTH_PX, spacing: number = DESIGN_SPACING_PX): PackResult {
+  let best = packPass(items, sheetWidth, spacing, 'longest');
+  if (items.length > 1) {
+    for (const order of ['area', 'height', 'width'] as const) {
+      const candidate = packPass(items, sheetWidth, spacing, order);
+      if (candidate.totalHeight < best.totalHeight) best = candidate;
+    }
+  }
+  return best;
 }
