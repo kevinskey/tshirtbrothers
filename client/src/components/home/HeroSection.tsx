@@ -40,7 +40,7 @@ export default function HeroSection() {
               className="text-[26px] leading-[1.05] sm:text-5xl lg:text-[52px] tracking-tight"
               style={{ fontFamily: "'Inter', system-ui, sans-serif", fontWeight: 900, color: NAVY }}
             >
-              Custom T-Shirts<br />
+              Custom <span className="whitespace-nowrap">T-Shirts</span><br />
               <span className="text-orange-600">Same-Day &amp; Rush.</span>
             </h1>
             <p className="mt-2 sm:mt-3 text-sm sm:text-lg lg:text-xl text-gray-700">
