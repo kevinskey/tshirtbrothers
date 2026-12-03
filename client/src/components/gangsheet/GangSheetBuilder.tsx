@@ -152,13 +152,10 @@ function isUpstreamUnavailable(err: unknown): boolean {
 // Packing dimensions for a design: the visible art size in px plus the
 // offset from the file's top-left corner to the art's top-left corner.
 function packDims(d: DesignItem) {
-  const t = d.trim;
-  return {
-    w: inchesToPx(d.printWidthInches * (t?.w ?? 1)),
-    h: inchesToPx(d.printHeightInches * (t?.h ?? 1)),
-    offX: inchesToPx(d.printWidthInches * (t?.x ?? 0)),
-    offY: inchesToPx(d.printHeightInches * (t?.y ?? 0)),
-  };
+  // Server composition requires the entire source rectangle inside the film.
+  // Upload already trims transparent padding; never subtract trim offsets
+  // from packed coordinates because that can create negative positions.
+  return { w: inchesToPx(d.printWidthInches), h: inchesToPx(d.printHeightInches), offX: 0, offY: 0 };
 }
 
 function getToken() { return localStorage.getItem('tsb_token') || ''; }
@@ -1367,7 +1364,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
     const canvas = fabricRef.current;
     if (!canvas) return;
     const objects = canvas.getObjects().filter(o => !(o as any).data?.isGrid);
-    if (objects.length < 2) return;
+    if (objects.length === 0) return;
     const rects = objects.map((o) => ({
       obj: o,
       left: o.left || 0,
@@ -1375,7 +1372,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
       right: (o.left || 0) + (o.getScaledWidth?.() || 0),
       bottom: (o.top || 0) + (o.getScaledHeight?.() || 0),
     }));
-    let hasOverlap = false;
+    let hasOverlap = rects.some(r => r.left < 0 || r.top < 0 || r.right > sheetWidthPx);
     outer: for (let i = 0; i < rects.length; i++) {
       for (let j = i + 1; j < rects.length; j++) {
         const a = rects[i]!;
@@ -2003,6 +2000,12 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
     const canvas = fabricRef.current;
     if (!canvas) {
       setCheckoutError('Canvas not ready — try again');
+      return;
+    }
+    // Repair out-of-bounds saved/manual placements before composing.
+    resolveOverlaps();
+    if (!checkFit()) {
+      setCheckoutError("Artwork does not fit the selected film. Choose a wider roll or split the order.");
       return;
     }
     // handleFileUpload's upload-to-Spaces call can fail (network blip, the
