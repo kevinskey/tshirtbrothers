@@ -110,6 +110,25 @@ import { parcelOunces, tierForOunces } from '../lib/shippingRates.js';
 import { sizeUpchargeCents } from '../lib/sizeUpcharges.js';
 import { requireShopOpen } from '../lib/shopStatus.js';
 
+// What a pickup-only buyer reads as their collection point on the Stripe
+// page. A group store collects at ITS OWN address, not at the TSB shop —
+// Lyke House picks up on Beckwith St in Atlanta, and the hardcoded
+// "Fairburn, GA" sent every one of their buyers to the wrong side of town
+// (and pickup_only means it is the ONLY option shown, so there was nothing
+// else to choose instead). Falls back to Fairburn for TSB's own stores,
+// which is where those really do collect.
+export function pickupLabel(pickupLocation) {
+  const loc = pickupLocation && typeof pickupLocation === 'object' ? pickupLocation : {};
+  const name = String(loc.name || '').trim();
+  const street = String(loc.address_line1 || '').trim();
+  const city = [String(loc.city || '').trim(), String(loc.state || '').trim()]
+    .filter(Boolean).join(', ');
+  const where = [name, street, city].filter(Boolean).join(', ');
+  if (!where) return 'Free local pickup (Fairburn, GA)';
+  // Stripe caps display_name at 100 chars and rejects anything longer.
+  return `Free local pickup (${where})`.slice(0, 100);
+}
+
 // Webstore checkouts pause while the shop is closed. Live Hard Truth is a
 // separate brand that rides the same endpoints, so it stays open.
 const webstoreShopOpen = requireShopOpen({
@@ -845,6 +864,7 @@ router.post('/create-store-checkout', webstoreShopOpen, async (req, res, next) =
               s.brand_json,
               s.stripe_account_id, s.stripe_charges_enabled, s.stripe_payouts_enabled,
               s.name AS store_name, s.slug AS store_slug, s.fulfillment_mode,
+              s.pickup_location_json,
               p.weight_oz
          FROM store_products sp
          JOIN stores s ON s.id = sp.store_id
@@ -1031,7 +1051,7 @@ router.post('/create-store-checkout', webstoreShopOpen, async (req, res, next) =
         shipping_rate_data: {
           type: 'fixed_amount',
           fixed_amount: { amount: 0, currency: 'usd' },
-          display_name: 'Free local pickup (Fairburn, GA)',
+          display_name: pickupLabel(product.pickup_location_json),
         },
       });
     }
@@ -1153,7 +1173,7 @@ router.post('/create-store-cart-checkout', webstoreShopOpen, async (req, res, ne
     }
 
     const { rows: storeRows } = await pool.query(
-      `SELECT id, name, slug, brand_json, fulfillment_mode,
+      `SELECT id, name, slug, brand_json, fulfillment_mode, pickup_location_json,
               stripe_account_id, stripe_charges_enabled, stripe_payouts_enabled
          FROM stores
         WHERE status = 'active' AND (slug = $1 OR lower(subdomain) = lower($1))`,
@@ -1279,7 +1299,7 @@ router.post('/create-store-cart-checkout', webstoreShopOpen, async (req, res, ne
         shipping_rate_data: {
           type: 'fixed_amount',
           fixed_amount: { amount: 0, currency: 'usd' },
-          display_name: 'Free local pickup (Fairburn, GA)',
+          display_name: pickupLabel(store.pickup_location_json),
         },
       });
     }
