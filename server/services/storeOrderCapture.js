@@ -63,6 +63,22 @@ async function fetchUpsellLines(session) {
 // was collected by Stripe and then dropped on the floor, so an order's
 // subtotal + shipping no longer equalled what the buyer paid. It is now
 // explicit, counted into TSB's earnings, and recorded per line.
+/**
+ * Collected or posted? A pickup_only store never ships, whatever the
+ * buyer's address field says. A 'both' store is read from what actually
+ * happened: the cart marks each line's variant, and a pickup costs nothing
+ * to deliver — both have to agree before an order with a shipping address
+ * on it is called a pickup.
+ */
+export function pickupOrShip(fulfillmentMode, lines, shippingCents) {
+  if (fulfillmentMode === 'pickup_only') return 'pickup';
+  if (shippingCents > 0) return 'ship';
+  const picked = (lines || []).filter((l) => l?.variant?.fulfillment != null);
+  if (picked.length && picked.length === (lines || []).length
+      && picked.every((l) => l.variant.fulfillment === 'pickup')) return 'pickup';
+  return 'ship';
+}
+
 function lineUpchargeCents(variant, qty) {
   const size = variant && typeof variant === 'object' ? variant.size : null;
   return sizeUpchargeCents(size) * qty;
@@ -154,6 +170,9 @@ export async function captureStoreOrder(session) {
     console.error(`[captureStoreOrder] product ${storeProductId} for store ${storeId} not found`);
     return;
   }
+  // How this store delivers, for the pickup-vs-ship call below.
+  const modeRes = await pool.query(`SELECT fulfillment_mode FROM stores WHERE id = $1`, [storeId]);
+  const storeFulfillmentMode = modeRes.rows[0]?.fulfillment_mode ?? null;
 
   // Cart checkout (create-store-cart-checkout) puts every line in
   // metadata.items as [{p: store_product_id, q: qty, v: variant}]. Each
@@ -260,6 +279,13 @@ export async function captureStoreOrder(session) {
   const tsb_earnings_total   = lines.reduce((s, l) => s + l.tsb_earnings_cents, 0);
   const shipping_cents  = session.shipping_cost?.amount_total || 0;
   const tax_cents       = session.total_details?.amount_tax || 0;
+  // Is this order collected or posted? Nothing used to write this column,
+  // so every group-store order fell to the DB default 'ship' — including
+  // pickup_only stores, whose orders then queued up for postage in
+  // postOffice.js and got a "your order shipped" email from shipNotify.js
+  // instead of a "ready for pickup" one. Four live Lyke House orders
+  // (2026-12-05) were mis-flagged this way.
+  const fulfillment_type = pickupOrShip(storeFulfillmentMode, lines, shipping_cents);
   const gross_total     = session.amount_total ?? (subtotal_cents + shipping_cents + tax_cents);
 
   // A store promo code is the store's own marketing spend, so the discount
@@ -324,8 +350,8 @@ export async function captureStoreOrder(session) {
           subtotal_cents, shipping_cents, tax_cents, gross_total_cents,
           split_snapshot_json, store_earnings_cents, tsb_earnings_cents, status,
           buyer_name, buyer_phone, shipping_address,
-          stripe_destination, stripe_transfer_cents)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'paid', $11, $12, $13::jsonb, $14, $15)
+          stripe_destination, stripe_transfer_cents, fulfillment_type)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'paid', $11, $12, $13::jsonb, $14, $15, $16)
        RETURNING id, created_at`,
       [
         storeId, session.id, buyerEmail,
@@ -334,7 +360,7 @@ export async function captureStoreOrder(session) {
         tsb_earnings_total + shipping_cents + tax_cents - discount_from_tsb,
         buyerName, buyerPhone,
         shippingAddress ? JSON.stringify(shippingAddress) : null,
-        connectDestination, connectTransfer,
+        connectDestination, connectTransfer, fulfillment_type,
       ],
     );
     const orderId = orderRes.rows[0].id;
