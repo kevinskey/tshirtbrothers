@@ -18,7 +18,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reconcileInvoicePayments, quoteCheckoutBlock } from './payments.js';
+import { reconcileInvoicePayments, quoteCheckoutBlock, pickupLabel } from './payments.js';
 
 const DATE = '2026-10-13T18:00:21.093Z';
 
@@ -242,4 +242,32 @@ test('quoteCheckoutBlock refuses declined and expired quotes', () => {
   assert.equal(quoteCheckoutBlock({ id: 7, status: 'rejected' }).status, 410);
   assert.equal(quoteCheckoutBlock({ id: 7, status: 'rejected' }).body.code, 'declined');
   assert.equal(quoteCheckoutBlock({ id: 7, status: 'quoted', archived_at: '2026-10-01' }).status, 410);
+});
+
+// ── pickupLabel ──────────────────────────────────────────────────────────
+// pickup_only means this string is the ONLY fulfillment choice on the
+// Stripe page, so a wrong city has nowhere to be corrected.
+
+test('a group store collects at its own address, not at the TSB shop', () => {
+  assert.equal(
+    pickupLabel({ name: 'Lyke House', address_line1: '848 Beckwith St SW', city: 'Atlanta', state: 'GA' }),
+    'Free local pickup (Lyke House, 848 Beckwith St SW, Atlanta, GA)',
+  );
+});
+
+test('a store with no pickup location falls back to the TSB shop', () => {
+  assert.equal(pickupLabel(null), 'Free local pickup (Fairburn, GA)');
+  assert.equal(pickupLabel({}), 'Free local pickup (Fairburn, GA)');
+  assert.equal(pickupLabel({ name: '  ', address_line1: '' }), 'Free local pickup (Fairburn, GA)');
+});
+
+test('a partly-filled pickup location uses whatever it has', () => {
+  assert.equal(pickupLabel({ name: 'Lyke House' }), 'Free local pickup (Lyke House)');
+  assert.equal(pickupLabel({ address_line1: '848 Beckwith St SW', city: 'Atlanta', state: 'GA' }),
+    'Free local pickup (848 Beckwith St SW, Atlanta, GA)');
+});
+
+test('an over-long pickup location is truncated to Stripe display_name limit', () => {
+  const label = pickupLabel({ name: 'X'.repeat(200) });
+  assert.equal(label.length, 100);
 });
