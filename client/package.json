@@ -11,7 +11,8 @@
     "preview": "vite preview",
     "validate:schema": "node scripts/validate-structured-data.mjs",
     "check:facts": "node scripts/check-business-facts.mjs",
-    "test:referral": "node --test scripts/referral.test.mjs"
+    "test:referral": "node --test scripts/referral.test.mjs",
+    "test:gangsheet-dpi": "node --test scripts/gangsheetDpi.test.mjs"
   },
   "dependencies": {
     "@capacitor/cli": "^8.5.3",
