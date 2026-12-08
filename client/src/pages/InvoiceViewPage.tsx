@@ -24,6 +24,33 @@ interface PublicInvoice {
   amount_due_now?: number;
   card_fee_now?: number;
   payments?: Array<{ amount: number; method?: string | null; date?: string | null }>;
+  // Server-computed reconciliation against the card statement: the tax backed
+  // out of a tax-inclusive subtotal, and per payment the amount applied to
+  // this invoice, the 3% card surcharge collected with it, and the gross the
+  // customer's card was charged. Same figures the PDF prints.
+  receipt?: {
+    merchandise: number;
+    taxAmount: number;
+    taxRate: number | null;
+    taxIncluded: boolean;
+    total: number;
+    payments: Array<{
+      date: string | null;
+      method: string | null;
+      label: string;
+      isCard: boolean;
+      applied: number;
+      fee: number | null;
+      charged: number;
+      fromStripe: boolean;
+    }>;
+    totalApplied: number;
+    totalFees: number;
+    totalCharged: number;
+    hasFees: boolean;
+    balance: number;
+    cardFeePct: number;
+  };
   payment_type?: 'deposit' | 'balance' | 'full';
   deposit_percent?: number | string | null;
   status: string;
@@ -469,11 +496,19 @@ export default function InvoiceViewPage() {
         <div className="flex justify-end mb-6">
           <div className="w-full sm:w-64 space-y-1 text-sm">
             <div className="flex justify-between text-gray-600">
-              <span>Subtotal</span><span>${fmt(inv.subtotal)}</span>
+              <span>{inv.receipt?.taxIncluded ? 'Merchandise' : 'Subtotal'}</span>
+              <span>${fmt(inv.receipt ? inv.receipt.merchandise : inv.subtotal)}</span>
             </div>
-            {Number(inv.tax) > 0 && (
+            {/* A quote-derived invoice carries its tax inside the line
+                prices (invoices.tax is 0 by design), so the tax is backed
+                out server-side rather than left off the page entirely. */}
+            {Number(inv.receipt?.taxAmount ?? inv.tax) > 0 && (
               <div className="flex justify-between text-gray-600">
-                <span>Tax</span><span>${fmt(inv.tax)}</span>
+                <span>
+                  Tax{inv.receipt?.taxRate ? ` (${inv.receipt.taxRate}%)` : ''}
+                  {inv.receipt?.taxIncluded ? ' incl.' : ''}
+                </span>
+                <span>${fmt(inv.receipt?.taxAmount ?? inv.tax)}</span>
               </div>
             )}
             {Number(inv.shipping) > 0 && (
@@ -487,7 +522,7 @@ export default function InvoiceViewPage() {
               </div>
             )}
             <div className="flex justify-between pt-2 border-t border-gray-200 text-base font-bold text-gray-900">
-              <span>Total</span><span>${fmt(inv.total)}</span>
+              <span>Invoice Total</span><span>${fmt(inv.total)}</span>
             </div>
             {Number(inv.amount_paid) > 0 && (
               <div className="flex justify-between text-green-700 font-semibold">
@@ -553,7 +588,56 @@ export default function InvoiceViewPage() {
           </div>
         )}
 
-        {Array.isArray(inv.payments) && inv.payments.length > 0 && (
+        {/* Payments received, and what the card was actually charged. The
+            invoice total is merchandise and tax; the 3% surcharge is
+            collected as its own Stripe line and never credited against that
+            total, so without this block the page and the customer's bank
+            statement show two different numbers and nothing explains the
+            gap. Printed from the same server-computed figures as the PDF. */}
+        {(inv.receipt?.payments?.length ?? 0) > 0 ? (
+          <div className="mt-6 text-sm border-t border-gray-100 pt-4">
+            <p className="text-xs uppercase font-semibold text-gray-400 mb-2">
+              {inv.receipt!.hasFees ? 'Payments received · charged to card' : 'Payments received'}
+            </p>
+            <ul className="space-y-2">
+              {inv.receipt!.payments.map((p, i) => (
+                <li key={i} className="text-gray-700">
+                  <div className="flex justify-between">
+                    <span>
+                      {p.date ? new Date(p.date).toLocaleDateString() : ''}
+                      {p.label ? ` · ${p.label}` : ''}
+                    </span>
+                    <span className="font-medium text-green-700">${fmt(p.applied)}</span>
+                  </div>
+                  {p.fee != null && (
+                    <>
+                      <div className="flex justify-between text-xs text-gray-500">
+                        <span className="pl-3">Card processing fee ({inv.receipt!.cardFeePct}%)</span>
+                        <span>${fmt(p.fee)}</span>
+                      </div>
+                      <div className="flex justify-between text-xs font-semibold text-gray-700">
+                        <span className="pl-3">Charged to card</span>
+                        <span>${fmt(p.charged)}</span>
+                      </div>
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {inv.receipt!.hasFees && inv.receipt!.payments.length > 1 && (
+              <div className="flex justify-between border-t border-gray-100 mt-2 pt-2 text-sm font-bold text-gray-900">
+                <span>Total charged to card</span>
+                <span>${fmt(inv.receipt!.totalCharged)}</span>
+              </div>
+            )}
+            {inv.receipt!.hasFees && (
+              <p className="text-xs text-gray-500 mt-2">
+                The {inv.receipt!.cardFeePct}% card processing fee applies to online card payments
+                only and is not part of the invoice total — cash and check payments carry no fee.
+              </p>
+            )}
+          </div>
+        ) : Array.isArray(inv.payments) && inv.payments.length > 0 ? (
           <div className="mt-6 text-sm border-t border-gray-100 pt-4">
             <p className="text-xs uppercase font-semibold text-gray-400 mb-2">Payments received</p>
             <ul className="space-y-1">
@@ -565,7 +649,7 @@ export default function InvoiceViewPage() {
               ))}
             </ul>
           </div>
-        )}
+        ) : null}
 
         <div className="mt-6 flex flex-wrap justify-center gap-3 print:hidden">
           <a

@@ -162,7 +162,7 @@ const router = Router();
 // a $543.06 invoice off a single Stripe charge. Refusing a ref we already
 // hold makes the append idempotent no matter how many callers race.
 export function reconcileInvoicePayments({
-  total, priorPayments = [], chargeAmount, chargeDate, chargeRef = null,
+  total, priorPayments = [], chargeAmount, chargeDate, chargeRef = null, cardFee = 0,
 }) {
   const invoiceTotal = +(Number(total) || 0).toFixed(2);
   const charge = +(Number(chargeAmount) || 0).toFixed(2);
@@ -183,6 +183,10 @@ export function reconcileInvoicePayments({
         method: 'stripe',
         date: chargeDate || new Date().toISOString(),
         ...(chargeRef ? { ref: String(chargeRef) } : {}),
+        // The card surcharge that rode along with this charge. Recorded
+        // but never summed into amountPaid — it is not money against the
+        // invoice total, it is money the card networks took.
+        ...(Number(cardFee) > 0 ? { card_fee: +Number(cardFee).toFixed(2) } : {}),
       },
     ];
   const amountPaid = +payments.reduce((sum, p) => sum + Number(p.amount), 0).toFixed(2);
@@ -204,7 +208,7 @@ export function reconcileInvoicePayments({
 // an existing linked invoice just gets this charge appended — and a charge
 // whose Stripe session id is already on the invoice is not appended at all.
 // Returns the invoice row (or null if creation failed).
-async function createPaidInvoiceForQuote(quote, amountPaidCents, chargeRef = null) {
+async function createPaidInvoiceForQuote(quote, amountPaidCents, chargeRef = null, feeCentsCollected = 0) {
   try {
     const total = Number(quote.estimated_price || 0);
     const amountPaid = (amountPaidCents || 0) / 100;
@@ -237,6 +241,7 @@ async function createPaidInvoiceForQuote(quote, amountPaidCents, chargeRef = nul
         chargeAmount: chargedNow,
         chargeDate: nowIso,
         chargeRef,
+        cardFee: (feeCentsCollected || 0) / 100,
       });
       // $4 is cast on BOTH uses. Without the casts Postgres deduces varchar
       // from `status = $4` (the column type) and text from `$4 = 'paid'` (an
@@ -265,6 +270,7 @@ async function createPaidInvoiceForQuote(quote, amountPaidCents, chargeRef = nul
         chargeAmount: chargedNow,
         chargeDate: nowIso,
         chargeRef,
+        cardFee: (feeCentsCollected || 0) / 100,
       });
       const { rows } = await pool.query(
         `INSERT INTO invoices
@@ -335,7 +341,7 @@ async function createPaidInvoiceForQuote(quote, amountPaidCents, chargeRef = nul
 // invoice just gets the deposit recorded (if nothing is recorded yet).
 // The balance/full-payment paths later flip this same invoice to 'paid'
 // via createPaidInvoiceForQuote.
-async function createDepositInvoiceForQuote(quote, depositCents, chargeRef = null) {
+async function createDepositInvoiceForQuote(quote, depositCents, chargeRef = null, feeCentsCollected = 0) {
   try {
     const deposit = (depositCents || 0) / 100;
     const total = Number(quote.estimated_price || 0) || deposit;
@@ -348,6 +354,10 @@ async function createDepositInvoiceForQuote(quote, depositCents, chargeRef = nul
       note: 'deposit',
       date: nowIso,
       ...(chargeRef ? { ref: String(chargeRef) } : {}),
+      // Surcharge collected on top of the deposit. Not part of `amount` —
+      // it is never credited against the invoice total — but the printed
+      // invoice needs it to tie out against the card statement.
+      ...(feeCentsCollected > 0 ? { card_fee: +(feeCentsCollected / 100).toFixed(2) } : {}),
     };
 
     const existing = await pool.query(
@@ -417,7 +427,7 @@ function getStripe() {
 // is one canonical list regardless of where the money came from.
 //
 // Idempotent: if the payment_intent_id is already in `payments`, no-op.
-async function applyPaymentToInvoice({ invoiceId, amount, paymentIntentId, method = 'stripe', note = null }) {
+async function applyPaymentToInvoice({ invoiceId, amount, paymentIntentId, method = 'stripe', note = null, cardFee = 0 }) {
   const { rows } = await pool.query('SELECT * FROM invoices WHERE id = $1', [invoiceId]);
   if (rows.length === 0) return null;
   const inv = rows[0];
@@ -446,6 +456,11 @@ async function applyPaymentToInvoice({ invoiceId, amount, paymentIntentId, metho
       method,
       payment_intent_id: paymentIntentId || null,
       date: new Date().toISOString(),
+      // The surcharge collected alongside this payment, structured rather
+      // than buried in the note — the printed invoice reads this to show
+      // what the card statement will say. Not added to `amount`, which
+      // stays the portion credited against the invoice total.
+      ...(Number(cardFee) > 0 ? { card_fee: +Number(cardFee).toFixed(2) } : {}),
       ...(note ? { note } : {}),
     },
   ];
@@ -1534,6 +1549,7 @@ async function handleCheckoutSessionCompleted(session) {
         invoiceId: parseInt(invoiceId, 10),
         amount,
         paymentIntentId: session.payment_intent || null,
+        cardFee: feeCents / 100,
         note: feeCents > 0 ? `+ $${(feeCents / 100).toFixed(2)} card processing fee collected` : null,
       });
       if (updated) {
@@ -1569,7 +1585,7 @@ async function handleCheckoutSessionCompleted(session) {
         if (result.rows.length > 0) {
           const quote = result.rows[0];
           console.log('[Stripe] Quote #' + quoteId + ' balance payment: $' + (netTotalCents / 100));
-          const invoice = await createPaidInvoiceForQuote(quote, netTotalCents, session.id);
+          const invoice = await createPaidInvoiceForQuote(quote, netTotalCents, session.id, feeCents);
           const settled = invoice ? Number(invoice.amount_due) <= 0 : false;
           if (!settled) {
             const owed = invoice ? Number(invoice.amount_due).toFixed(2) : '?';
@@ -1616,7 +1632,7 @@ async function handleCheckoutSessionCompleted(session) {
         if (result.rows.length > 0) {
           const quote = result.rows[0];
           console.log('[Stripe] Quote #' + quoteId + ' paid in full: $' + (netTotalCents / 100));
-          await createPaidInvoiceForQuote(quote, netTotalCents, session.id);
+          await createPaidInvoiceForQuote(quote, netTotalCents, session.id, feeCents);
           sendQuoteAcceptedNotification(quote).catch(() => {});
           smsQuoteAcceptedToAdmin(quote).catch(() => {});
           sendPushToAdmins({
@@ -1644,7 +1660,7 @@ async function handleCheckoutSessionCompleted(session) {
         if (result.rows.length > 0) {
           const quote = result.rows[0];
           console.log('[Stripe] Quote #' + quoteId + ' deposit paid: $' + (netTotalCents / 100));
-          await createDepositInvoiceForQuote(quote, netTotalCents, session.id);
+          await createDepositInvoiceForQuote(quote, netTotalCents, session.id, feeCents);
           sendQuoteAcceptedNotification(quote).catch(() => {});
           sendDepositReceiptToCustomer(quote).catch(() => {});
           smsQuoteAcceptedToAdmin(quote).catch(() => {});
@@ -2052,6 +2068,7 @@ router.get('/success', async (req, res, next) => {
           invoiceId: parseInt(invoiceIdQuery, 10),
           amount: ((stripeDetails.amount_total || 0) - feeCents) / 100,
           paymentIntentId: stripeDetails.session.payment_intent?.id || stripeDetails.session.payment_intent || null,
+          cardFee: feeCents / 100,
           note: feeCents > 0 ? `+ $${(feeCents / 100).toFixed(2)} card processing fee collected` : null,
         });
       }
@@ -2099,7 +2116,7 @@ router.get('/success', async (req, res, next) => {
         if (updated.rows.length > 0) {
           quote = updated.rows[0];
           console.log('[Payment Success] Quote #' + quoteId + ' balance payment verified: $' + (fbNetCents / 100));
-          invoiceForQuote = await createPaidInvoiceForQuote(quote, fbNetCents, stripeDetails.session.id);
+          invoiceForQuote = await createPaidInvoiceForQuote(quote, fbNetCents, stripeDetails.session.id, fbFeeCents);
           if (invoiceForQuote && Number(invoiceForQuote.amount_due) <= 0) {
             await pool.query(
               'UPDATE quotes SET balance_paid_at = COALESCE(balance_paid_at, NOW()) WHERE id = $1',
@@ -2142,7 +2159,7 @@ router.get('/success', async (req, res, next) => {
         if (updated.rows.length > 0) {
           quote = updated.rows[0];
           console.log('[Payment Success] Quote #' + quoteId + ' full payment verified: $' + (fbNetCents / 100));
-          invoiceForQuote = await createPaidInvoiceForQuote(quote, fbNetCents, stripeDetails.session.id);
+          invoiceForQuote = await createPaidInvoiceForQuote(quote, fbNetCents, stripeDetails.session.id, fbFeeCents);
           sendQuoteAcceptedNotification(quote).catch(() => {});
           smsQuoteAcceptedToAdmin(quote).catch(() => {});
         } else {
@@ -2169,7 +2186,7 @@ router.get('/success', async (req, res, next) => {
         if (updated.rows.length > 0) {
           quote = updated.rows[0];
           console.log('[Payment Success] Quote #' + quoteId + ' deposit verified & accepted: $' + (fbNetCents / 100));
-          invoiceForQuote = await createDepositInvoiceForQuote(quote, fbNetCents, stripeDetails.session.id);
+          invoiceForQuote = await createDepositInvoiceForQuote(quote, fbNetCents, stripeDetails.session.id, fbFeeCents);
           sendQuoteAcceptedNotification(quote).catch(() => {});
           sendDepositReceiptToCustomer(quote).catch(() => {});
           smsQuoteAcceptedToAdmin(quote).catch(() => {});
