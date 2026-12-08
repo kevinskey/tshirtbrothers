@@ -1039,6 +1039,17 @@ export async function buildPaidReceiptHtml(invoice) {
           { label: 'Invoice #', lines: [String(invoice.invoice_number)] },
           invoice.quote_id ? { label: 'Order #', lines: [`TSB-${invoice.quote_id}`] } : null,
           { label: 'Payment Status', lines: ['Paid in Full'] },
+          // How it was paid, in enough detail to match a bank statement.
+          ...receipt.payments.map((p, i) => ({
+            label: receipt.payments.length > 1 ? `Payment ${i + 1}` : 'Paid With',
+            lines: [
+              `${formatCurrency(p.charged)} &middot; ${escapeHtml(p.label)}`,
+              p.detail ? escapeHtml(p.detail) : null,
+              p.date ? theme.fmtDate(p.date) : null,
+              p.fee ? `Includes ${formatCurrency(p.fee)} card processing fee` : null,
+              p.reference ? `<span style="font-size:11px;color:#9ca3af;">Ref ${escapeHtml(p.reference)}</span>` : null,
+            ],
+          })),
         ].filter(Boolean))}
       `),
       theme.bodySection(`

@@ -42,6 +42,11 @@ interface PublicInvoice {
       date: string | null;
       method: string | null;
       label: string;
+      detail: string | null;
+      brand: string | null;
+      last4: string | null;
+      reference: string | null;
+      receiptUrl: string | null;
       isCard: boolean;
       applied: number;
       fee: number | null;
@@ -609,14 +614,35 @@ export default function InvoiceViewPage() {
         {(inv.receipt?.payments?.length ?? 0) > 0 ? (
           <div className="mt-6 text-sm border-t border-gray-100 pt-4">
             <p className="text-xs uppercase font-semibold text-gray-400 mb-2">Payments received</p>
-            <ul className="space-y-1">
+            <ul className="space-y-3">
               {inv.receipt!.payments.map((p, i) => (
-                <li key={i} className="flex justify-between text-gray-700">
-                  <span>
-                    {p.date ? new Date(p.date).toLocaleDateString() : ''}
-                    {p.label ? ` · ${p.label}` : ''}
-                  </span>
-                  <span className="font-medium text-green-700">${fmt(p.charged)}</span>
+                <li key={i} className="text-gray-700">
+                  <div className="flex justify-between font-medium">
+                    <span>{p.label}</span>
+                    <span className="text-green-700">${fmt(p.charged)}</span>
+                  </div>
+                  {/* Everything needed to match this to a line on a bank
+                      statement: credit vs debit, wallet, when it cleared,
+                      and the charge id to quote if it has to be traced. */}
+                  <div className="text-xs text-gray-500">
+                    {[
+                      p.detail,
+                      p.date
+                        ? new Date(p.date).toLocaleString(undefined, {
+                          year: 'numeric', month: 'short', day: 'numeric',
+                          hour: 'numeric', minute: '2-digit',
+                        })
+                        : null,
+                    ].filter(Boolean).join(' · ')}
+                  </div>
+                  {p.fee != null && (
+                    <div className="text-xs text-gray-500">
+                      Includes ${fmt(p.fee)} card processing fee
+                    </div>
+                  )}
+                  {p.reference && (
+                    <div className="text-[11px] text-gray-400 break-all">Ref {p.reference}</div>
+                  )}
                 </li>
               ))}
             </ul>

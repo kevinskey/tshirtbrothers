@@ -90,12 +90,49 @@ export function paymentMethodLabel(payment) {
   const brand = payment?.card_brand ? String(payment.card_brand) : null;
   const last4 = payment?.card_last4 ? String(payment.card_last4) : null;
   if (brand || last4) {
-    const pretty = brand
-      ? brand.charAt(0).toUpperCase() + brand.slice(1)
-      : base;
+    const pretty = brand ? titleCase(brand) : base;
     return last4 ? `${pretty} ••••${last4}` : pretty;
   }
   return base;
+}
+
+function titleCase(s) {
+  // amex -> Amex, but keep the all-caps brands the networks print on the
+  // card itself readable: visa -> Visa, mastercard -> Mastercard.
+  const str = String(s).replace(/_/g, ' ');
+  return str.charAt(0).toUpperCase() + str.slice(1);
+}
+
+const WALLETS = {
+  apple_pay: 'Apple Pay',
+  google_pay: 'Google Pay',
+  samsung_pay: 'Samsung Pay',
+  link: 'Link',
+  amex_express_checkout: 'Amex Express Checkout',
+  masterpass: 'Masterpass',
+  visa_checkout: 'Visa Checkout',
+};
+
+// The second line under a payment: how it was taken, in the words a
+// customer would use when matching it to their statement.
+//   "Credit card · Apple Pay"   "Debit card"   "Check"   "Cash"
+export function paymentMethodDetail(payment, charge) {
+  const bits = [];
+  const funding = charge?.funding || payment?.card_funding || null;
+  const raw = String(payment?.method || '').toLowerCase();
+
+  if (funding) {
+    bits.push(funding === 'prepaid' ? 'Prepaid card' : `${titleCase(funding)} card`);
+  } else if (CARD_METHODS.test(raw)) {
+    bits.push('Card');
+  } else if (METHOD_LABELS[raw]) {
+    bits.push(METHOD_LABELS[raw]);
+  }
+
+  const wallet = charge?.wallet || payment?.card_wallet || null;
+  if (wallet) bits.push(WALLETS[wallet] || titleCase(wallet));
+
+  return bits.length > 0 ? bits.join(' · ') : null;
 }
 
 // One printable row per payment: what was applied to the invoice, the fee
@@ -150,9 +187,17 @@ export function buildPaymentLines(rawPayments, stripeCharges = {}) {
       }
 
       return {
-        date: p.date || null,
+        date: p.date || charge?.authorized || null,
         method: p.method || null,
         label: paymentMethodLabel(enriched),
+        // "Credit card · Apple Pay" — printed under the label on receipts.
+        detail: paymentMethodDetail(p, charge),
+        brand: charge?.brand ?? p.card_brand ?? null,
+        last4: charge?.last4 ?? p.card_last4 ?? null,
+        // Stripe charge id: what the customer's bank and our dashboard both
+        // key on if a payment has to be traced.
+        reference: charge?.reference || null,
+        receiptUrl: charge?.receiptUrl || null,
         isCard: isCardPayment(p),
         applied,
         fee,
