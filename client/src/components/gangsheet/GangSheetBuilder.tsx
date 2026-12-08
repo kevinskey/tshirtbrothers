@@ -10,12 +10,13 @@ import SendToVendorDialog, { type VendorSendPayload } from './SendToVendorDialog
 import { logActivityOnce } from '@/lib/activity';
 import {
   PX_PER_FOOT, DISPLAY_SCALE, MAX_SHEET_LENGTH_FT, MIN_SHEET_LENGTH_FT,
-  EDGE_PADDING_PX, PRICING, GRID_COLOR_MINOR, GRID_LABEL_COLOR,
+  EDGE_PADDING_PX, EDGE_PADDING_IN, PRICING, GRID_COLOR_MINOR, GRID_LABEL_COLOR,
   SHEET_WIDTH_OPTIONS_IN, DEFAULT_SHEET_WIDTH_IN, sheetWidthPx as widthToPx, normalizeSheetWidth,
   pxToInches, pxToFeet, inchesToPx, feetToPx,
   type PricingTier, type SheetWidthIn
 } from '@/lib/gangsheet/constants';
 import { calculateDPI, getDPIStatus, getImageDimensions, DPI_COLORS } from '@/lib/gangsheet/dpiUtils';
+import { readImageDpiFromFile } from '@/lib/gangsheet/imageDpi';
 import { packDesigns, type PackItem } from '@/lib/gangsheet/binPacking';
 import { loadFabricImage } from '@tshirtbrothers/design-studio';
 
@@ -652,16 +653,33 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
 
   // ─── Design Management ──────────────────────────────────────────────────
 
-  async function addDesignToCanvas(imageUrl: string, name: string, targetWidthInches?: number, initialQuantity?: number) {
+  async function addDesignToCanvas(
+    imageUrl: string,
+    name: string,
+    targetWidthInches?: number,
+    initialQuantity?: number,
+    sourceDpi?: number | null,
+  ) {
     const canvas = fabricRef.current;
     if (!canvas) return;
 
     try {
       const dims = await getImageDimensions(imageUrl);
-      const maxWidth = pxToInches(dims.width);
-      // Default: at least 6" so low-res graphics are still visible,
+      // If the file declared its own resolution, that IS the physical size the
+      // customer authored — honour it instead of guessing. Only clamped to
+      // what the roll can physically print. Without metadata we fall back to
+      // the old heuristic: at least 6" so low-res graphics are still visible,
       // capped at 10" or the natural max if it's larger.
-      const printW = targetWidthInches || Math.max(6, Math.min(maxWidth, 10));
+      const maxPrintableIn = sheetWidthIn - EDGE_PADDING_IN * 2;
+      let printW: number;
+      if (targetWidthInches) {
+        printW = targetWidthInches;
+      } else if (sourceDpi) {
+        printW = Math.min(dims.width / sourceDpi, maxPrintableIn);
+      } else {
+        const maxWidth = pxToInches(dims.width);
+        printW = Math.max(6, Math.min(maxWidth, 10));
+      }
       const printH = printW * (dims.height / dims.width);
       const dpi = calculateDPI(dims.width, printW);
 
@@ -2354,6 +2372,10 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
   async function handleFileUpload(files: FileList | null) {
     if (!files) return;
     for (const file of Array.from(files)) {
+      // Read the authored DPI from the ORIGINAL bytes. trimTransparentPadding
+      // below re-encodes through a <canvas>, which strips the PNG pHYs chunk /
+      // JPEG JFIF density — so after that point the resolution is gone.
+      const sourceDpi = await readImageDpiFromFile(file);
       const reader = new FileReader();
       reader.onload = async () => {
         const dataUrl = await trimTransparentPadding(reader.result as string);
@@ -2370,13 +2392,13 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
           });
           if (uploadRes.ok) {
             const { url } = await uploadRes.json();
-            await addDesignToCanvas(url, file.name.replace(/\.[^.]+$/, ''));
+            await addDesignToCanvas(url, file.name.replace(/\.[^.]+$/, ''), undefined, undefined, sourceDpi);
           } else {
             // Use data URL directly as fallback
-            await addDesignToCanvas(dataUrl, file.name.replace(/\.[^.]+$/, ''));
+            await addDesignToCanvas(dataUrl, file.name.replace(/\.[^.]+$/, ''), undefined, undefined, sourceDpi);
           }
         } catch {
-          await addDesignToCanvas(dataUrl, file.name.replace(/\.[^.]+$/, ''));
+          await addDesignToCanvas(dataUrl, file.name.replace(/\.[^.]+$/, ''), undefined, undefined, sourceDpi);
         }
       };
       reader.readAsDataURL(file);
