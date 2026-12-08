@@ -9,6 +9,8 @@ import { authenticate, adminOnly } from '../middleware/auth.js';
 import { tokenMatches } from '../lib/acceptToken.js';
 import { invoiceMayOweMoney, quoteCollected, billableInvoices } from '../lib/orderMoney.js';
 import { invoiceViewUrl, invoicePdfUrl } from '../lib/invoiceLinks.js';
+import { CARD_FEE_PCT, cardFeeCents } from '../lib/invoiceReceipt.js';
+import { loadInvoiceReceipt } from '../lib/invoiceReceiptData.js';
 import pool from '../db.js';
 import { ensureOrderForInvoice, promoteOrderForInvoicePayment, syncInvoiceArtworkToOrder } from '../lib/orderFromInvoice.js';
 import * as theme from '../services/emailTheme.js';
@@ -187,17 +189,10 @@ export function computeAmountOwed(invoice) {
 // Stripe's expired-session page with nothing to do about it. The email now
 // links to the invoice page and the button there calls this, so the link in
 // the customer's inbox keeps working for as long as the invoice is open.
-// Card processing fee passed to the customer on online card payments.
-// 3% keeps us inside the card networks' surcharge cap while approximately
-// covering Stripe's 2.9% + 30¢ (the fee is surcharged too, so exact
-// pass-through would need a gross-up; 3% is the industry-standard flat
-// figure). Disclosed on the invoice page before checkout and itemized as
-// its own line in the Stripe session and on the payment record.
-// Payments recorded by admins (cash / check / Zelle) carry no fee.
-export const CARD_FEE_PCT = 0.03;
-export function cardFeeCents(amountDollars) {
-  return Math.round(amountDollars * CARD_FEE_PCT * 100);
-}
+// The card surcharge itself now lives in lib/invoiceReceipt.js, alongside
+// the code that reconstructs it for printing. Re-exported here because
+// routes/payments.js and routes/instantQuote.js import it from this module.
+export { CARD_FEE_PCT, cardFeeCents };
 
 async function createInvoiceCheckoutSession(invoice, owed) {
   const stripe = getStripe();
@@ -319,13 +314,30 @@ export async function buildInvoiceEmailHtml(invoice, paymentUrl) {
     });
   }
 
+  // Same reconciliation the PDF and the invoice page print: tax backed out
+  // of a tax-inclusive (quote-derived) subtotal, and the card surcharge
+  // that makes the statement read higher than the invoice total.
+  const receipt = await loadInvoiceReceipt(invoice);
+
   const summaryRows = [
-    { label: 'Product Subtotal', value: formatCurrency(invoice.subtotal) },
-    Number(invoice.tax) > 0 ? { label: 'Tax', value: formatCurrency(invoice.tax) } : null,
+    {
+      label: receipt.taxIncluded ? 'Merchandise' : 'Product Subtotal',
+      value: formatCurrency(receipt.merchandise),
+    },
+    receipt.taxAmount > 0
+      ? {
+        label: `Tax${receipt.taxRate ? ` (${receipt.taxRate}%)` : ''}${receipt.taxIncluded ? ' incl.' : ''}`,
+        value: formatCurrency(receipt.taxAmount),
+      }
+      : null,
     Number(invoice.shipping) > 0 ? { label: 'Shipping', value: formatCurrency(invoice.shipping) } : null,
     Number(invoice.discount) > 0 ? { label: 'Discount', value: `&minus;${formatCurrency(invoice.discount)}`, color: '#16a34a', bold: true } : null,
     { label: 'Invoice Total', value: formatCurrency(invoice.total), bold: true },
     amountPaid > 0 ? { label: `Payments Received`, value: `&minus;${formatCurrency(amountPaid)}`, color: '#16a34a', bold: true } : null,
+    // The fee is not part of the invoice total — it is shown so the total
+    // and the customer's card statement can be told apart.
+    receipt.hasFees ? { label: `Card Processing Fee (${receipt.cardFeePct}%)`, value: formatCurrency(receipt.totalFees) } : null,
+    receipt.hasFees ? { label: 'Total Charged to Card', value: formatCurrency(receipt.totalCharged), bold: true } : null,
     amountDue > 0 && owedNow.paymentType === 'deposit'
       ? { label: `Balance on delivery`, value: formatCurrency(amountDue - owedNow.amount) }
       : null,
@@ -504,6 +516,9 @@ router.get('/public/:id', async (req, res, next) => {
     const i = rows[0];
     if (!mayViewInvoice(req, i)) return res.status(403).json({ error: 'Invalid token' });
     const owed = computeAmountOwed(i);
+    // Server-computed so the page, the PDF and the receipt email can never
+    // print three different reconciliations of the same charge.
+    const receipt = await loadInvoiceReceipt(i);
     res.json({
       id: i.id,
       invoice_number: i.invoice_number,
@@ -539,6 +554,10 @@ router.get('/public/:id', async (req, res, next) => {
       quote_id: i.quote_id,
       // Payment history — amount/method/date only; no provider refs or notes.
       payments: publicPayments(i.payments),
+      // Printed-receipt reconciliation: tax backed out of a tax-inclusive
+      // subtotal, the 3% surcharge per payment, and the gross charged to the
+      // card. Carries no refs, notes or payment-intent ids.
+      receipt,
     });
   } catch (err) { next(err); }
 });
@@ -580,6 +599,10 @@ router.get('/:id/pdf', async (req, res, next) => {
     // Fetched before the stream opens: once headers are out we can no longer
     // answer with an error, so any mockup trouble has to surface here.
     const mockups = await fetchMockupImages(inv);
+    // Tax backed out of tax-inclusive (quote-derived) subtotals, plus the
+    // card surcharge per payment and the gross Stripe captured — so the
+    // printed invoice reconciles against the customer's statement.
+    const receipt = await loadInvoiceReceipt(inv);
 
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="Invoice-${inv.invoice_number}.pdf"`);
@@ -690,13 +713,21 @@ router.get('/:id/pdf', async (req, res, next) => {
         .text(value, valueX, totalsY, { width: valueW, align: 'right' });
       totalsY += opts.bold ? 20 : 16;
     };
-    drawRow('Subtotal', `$${Number(inv.subtotal).toFixed(2)}`);
-    if (Number(inv.tax) > 0) drawRow('Tax', `$${Number(inv.tax).toFixed(2)}`);
+    // A quote-derived invoice carries its tax inside the line prices, so the
+    // printed subtotal is relabelled "Merchandise" and the included tax shown
+    // beneath it. The total is identical either way.
+    drawRow(receipt.taxIncluded ? 'Merchandise' : 'Subtotal', `$${receipt.merchandise.toFixed(2)}`);
+    if (receipt.taxAmount > 0) {
+      drawRow(
+        receipt.taxRate ? `Tax (${receipt.taxRate}%)` : 'Tax',
+        `$${receipt.taxAmount.toFixed(2)}${receipt.taxIncluded ? ' incl.' : ''}`,
+      );
+    }
     if (Number(inv.shipping) > 0) drawRow('Shipping', `$${Number(inv.shipping).toFixed(2)}`);
     if (Number(inv.discount) > 0) drawRow('Discount', `-$${Number(inv.discount).toFixed(2)}`, { color: '#16a34a' });
     doc.moveTo(380, totalsY).lineTo(562, totalsY).strokeColor('#e5e7eb').stroke();
     totalsY += 6;
-    drawRow('Total', `$${Number(inv.total).toFixed(2)}`, { bold: true, color: BRAND_DARK });
+    drawRow('Invoice Total', `$${Number(inv.total).toFixed(2)}`, { bold: true, color: BRAND_DARK });
     if (Number(inv.amount_paid) > 0) drawRow('Paid', `-$${Number(inv.amount_paid).toFixed(2)}`, { color: '#16a34a' });
     doc.moveTo(380, totalsY).lineTo(562, totalsY).strokeColor(BRAND_DARK).lineWidth(1.5).stroke();
     doc.lineWidth(1);
@@ -706,6 +737,51 @@ router.get('/:id/pdf', async (req, res, next) => {
       `$${Number(inv.amount_due).toFixed(2)}`,
       { bold: true, color: isPaid ? '#16a34a' : BRAND_ORANGE },
     );
+
+    // Card-surcharge reconciliation. The invoice total is merchandise and
+    // tax; the card statement also shows the 3% fee, which is collected as
+    // its own Stripe line and never credited against the total. Printing it
+    // here is what lets the customer tie this page to their statement.
+    if (receipt.hasFees) {
+      // Four rows per payment in the narrow totals column; fall back to the
+      // three-row aggregate when the detail would collide with the
+      // repeat-order offer — or when there are mockups to print, whose strip
+      // is drawn below the totals and would otherwise be squeezed off the
+      // page by a block the customer needs less than the proof images.
+      const detailed = mockups.length === 0
+        && totalsY + 18 + receipt.payments.length * 56 <= UPSELL_TOP - 24;
+
+      totalsY += 14;
+      doc.fontSize(8).font('Helvetica-Bold').fillColor('#9ca3af')
+        .text('CHARGED TO CARD', labelX, totalsY, { width: labelW + valueW, align: 'right' });
+      totalsY += 12;
+
+      if (detailed) {
+        for (const p of receipt.payments) {
+          const when = p.date
+            ? new Date(p.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+            : '';
+          doc.fontSize(8).font('Helvetica').fillColor('#6b7280')
+            .text([when, p.label].filter(Boolean).join(' · '), labelX, totalsY, { width: labelW + valueW, align: 'right' });
+          totalsY += 11;
+          drawRow('Payment', `$${p.applied.toFixed(2)}`);
+          if (p.fee) drawRow(`Card fee (${receipt.cardFeePct}%)`, `$${p.fee.toFixed(2)}`);
+          drawRow('Charged', `$${p.charged.toFixed(2)}`, { bold: true, color: BRAND_DARK });
+          totalsY += 4;
+        }
+        // Across more than one charge, the per-payment grosses don't add
+        // themselves up for the reader.
+        if (receipt.payments.length > 1) {
+          doc.moveTo(380, totalsY).lineTo(562, totalsY).strokeColor('#e5e7eb').stroke();
+          totalsY += 6;
+          drawRow('Total charged', `$${receipt.totalCharged.toFixed(2)}`, { bold: true, color: BRAND_DARK });
+        }
+      } else {
+        drawRow('Payments', `$${receipt.totalApplied.toFixed(2)}`);
+        drawRow(`Card fees (${receipt.cardFeePct}%)`, `$${receipt.totalFees.toFixed(2)}`);
+        drawRow('Total charged', `$${receipt.totalCharged.toFixed(2)}`, { bold: true, color: BRAND_DARK });
+      }
+    }
 
     let afterTotalsY = totalsY + 30;
     if (inv.notes) {
@@ -765,8 +841,25 @@ router.get('/:id/pdf', async (req, res, next) => {
         : owedTerms.paymentType === 'balance'
         ? 'Payment terms: remaining balance due on delivery.'
         : 'Payment terms: due upon receipt.';
+      // Surcharge disclosure before the fact, matching the invoice page —
+      // the card networks require the customer be told before they pay, and
+      // it explains in advance why the statement will read higher.
       doc.fontSize(9).font('Helvetica').fillColor('#6b7280')
-        .text(terms, 50, 636, { align: 'center', width: 512 });
+        .text(
+          `${terms} A ${receipt.cardFeePct}% card processing fee applies to online card `
+          + 'payments only — cash and check carry no fee.',
+          50, 630, { align: 'center', width: 512 },
+        );
+    } else if (receipt.hasFees) {
+      // Paid in full and a fee was collected: say plainly why the statement
+      // reads higher than the invoice total.
+      doc.fontSize(9).font('Helvetica').fillColor('#6b7280')
+        .text(
+          `Paid in full. A ${receipt.cardFeePct}% card processing fee of $${receipt.totalFees.toFixed(2)} `
+          + `was collected on the online card payment${receipt.payments.filter((p) => p.fee).length > 1 ? 's' : ''} — total charged to the card was `
+          + `$${receipt.totalCharged.toFixed(2)}. Cash and check payments carry no fee.`,
+          50, 630, { align: 'center', width: 512 },
+        );
     }
 
     // Repeat-order offer. THANKS10 is a real standing code in the promotions
@@ -1239,7 +1332,11 @@ router.post('/:id/send', async (req, res, next) => {
 router.post('/:id/record-payment', async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { amount, method, overpay_ok } = req.body;
+    // card_fee is optional and only meaningful for a card payment taken
+    // outside Stripe Checkout (a terminal, a phone order): it is recorded
+    // alongside the payment, never added to it, so the printed invoice can
+    // show what the customer's statement will say.
+    const { amount, method, overpay_ok, card_fee } = req.body;
 
     if (!amount || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
       return res.status(400).json({ error: 'A positive amount is required' });
@@ -1286,10 +1383,14 @@ router.post('/:id/record-payment', async (req, res, next) => {
     const payments = typeof invoice.payments === 'string'
       ? JSON.parse(invoice.payments)
       : (invoice.payments || []);
+    const recordedFee = Number(card_fee);
     payments.push({
       amount: Number(amount),
       method: method || 'manual',
       date: new Date().toISOString(),
+      ...(Number.isFinite(recordedFee) && recordedFee > 0
+        ? { card_fee: +recordedFee.toFixed(2) }
+        : {}),
     });
 
     const { rows } = await pool.query(

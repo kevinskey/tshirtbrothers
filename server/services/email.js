@@ -4,6 +4,7 @@ import * as theme from './emailTheme.js';
 import { mailRecipients, normalizeCcEmails, mockupRecipients } from './recipients.js';
 import { resolveFulfillmentMode } from './quoteFulfillment.js';
 import { invoiceViewUrl, invoicePdfUrl } from '../lib/invoiceLinks.js';
+import { loadInvoiceReceipt } from '../lib/invoiceReceiptData.js';
 
 // Re-exported so existing importers of email.js keep resolving them.
 export { mailRecipients, normalizeCcEmails, mockupRecipients };
@@ -991,15 +992,29 @@ export async function buildPaidReceiptHtml(invoice) {
     subtotal: it.total != null ? Number(it.total) : (Number(it.quantity || 1) * Number(it.unit_price || 0)),
   }));
 
-  // Full breakdown — the receipt must mirror the invoice's real figures.
+  // Full breakdown — the receipt must mirror the invoice's real figures,
+  // and on a card payment that means the card statement too: the 3%
+  // surcharge rides on the Stripe charge but is never credited against the
+  // invoice total, so a receipt without it is short of what was charged.
+  const receipt = await loadInvoiceReceipt(invoice);
   const summaryRows = [
-    { label: 'Product Subtotal', value: formatCurrency(invoice.subtotal) },
-    Number(invoice.tax) > 0 ? { label: 'Tax', value: formatCurrency(invoice.tax) } : null,
+    {
+      label: receipt.taxIncluded ? 'Merchandise' : 'Product Subtotal',
+      value: formatCurrency(receipt.merchandise),
+    },
+    receipt.taxAmount > 0
+      ? {
+        label: `Tax${receipt.taxRate ? ` (${receipt.taxRate}%)` : ''}${receipt.taxIncluded ? ' incl.' : ''}`,
+        value: formatCurrency(receipt.taxAmount),
+      }
+      : null,
     Number(invoice.shipping) > 0 ? { label: 'Shipping', value: formatCurrency(invoice.shipping) } : null,
     Number(invoice.discount) > 0 ? { label: 'Discount', value: `&minus;${formatCurrency(invoice.discount)}`, color: '#16a34a', bold: true } : null,
     { label: 'Invoice Total', value: formatCurrency(invoice.total), bold: true },
     { label: 'Payments Received', value: `&minus;${formatCurrency(invoice.amount_paid)}`, color: '#16a34a', bold: true },
-  ];
+    receipt.hasFees ? { label: `Card Processing Fee (${receipt.cardFeePct}%)`, value: formatCurrency(receipt.totalFees) } : null,
+    receipt.hasFees ? { label: 'Total Charged to Card', value: formatCurrency(receipt.totalCharged), bold: true } : null,
+  ].filter(Boolean);
   const balance = Math.max(0, Number(invoice.total || 0) - Number(invoice.amount_paid || 0));
 
   const html = theme.emailShell({
