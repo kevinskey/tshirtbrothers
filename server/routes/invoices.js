@@ -57,27 +57,74 @@ function sidesOf(m) {
 
 // Top edge of the repeat-order offer box; the mockup strip has to clear it.
 const UPSELL_TOP = 664;
+// Where the payment-terms / card-fee footnote starts. It wraps to at most
+// two lines, which lands it just above the offer box.
+const FOOTNOTE_TOP = 630;
+
+const SIDE_COLUMNS = `id, product_name, preview_image_url, preview_image_url_back,
+                      preview_image_url_sleeve, preview_image_url_sleeve_left`;
+
+// Every mockup attached to an invoice, richest source first.
+//
+// mockups.quote_id is the real index — the quote carries every mockup and
+// every printed side, where invoices.mockup_id only ever points at one. But
+// an invoice written directly (no quote behind it) has no quote_id, and for
+// those the second and later mockups live only in the invoices.extra_mockups
+// jsonb: looking at mockup_id alone showed exactly one garment on an invoice
+// proofing three. Both sources are read and merged, deduped by image URL so
+// a mockup present in both is not printed twice.
+//
+// Returns mockup-shaped rows; any failure returns an empty list, because a
+// slow CDN or a missing table must not cost the customer their invoice.
+async function mockupRowsFor(inv) {
+  const rows = [];
+  try {
+    if (inv.quote_id) {
+      const q = await pool.query(
+        `SELECT ${SIDE_COLUMNS} FROM mockups WHERE quote_id = $1 ORDER BY id`,
+        [inv.quote_id],
+      );
+      rows.push(...q.rows);
+    } else if (inv.mockup_id) {
+      const q = await pool.query(`SELECT ${SIDE_COLUMNS} FROM mockups WHERE id = $1`, [inv.mockup_id]);
+      rows.push(...q.rows);
+    }
+  } catch (err) {
+    console.warn(`[invoices] mockup lookup failed for invoice ${inv.id}: ${err.message}`);
+  }
+
+  // The jsonb spells its sides differently from the mockups table.
+  const extras = Array.isArray(inv.extra_mockups)
+    ? inv.extra_mockups
+    : (() => { try { return JSON.parse(inv.extra_mockups || '[]'); } catch { return []; } })();
+  for (const m of extras) {
+    if (!m) continue;
+    rows.push({
+      id: m.mockup_id ?? null,
+      product_name: m.product_name || null,
+      preview_image_url: m.front || null,
+      preview_image_url_back: m.back || null,
+      preview_image_url_sleeve: m.sleeve || null,
+      preview_image_url_sleeve_left: m.sleeve_left || null,
+    });
+  }
+
+  const seen = new Set();
+  return rows.filter((r) => {
+    const sides = sidesOf(r);
+    if (sides.length === 0) return false;
+    const key = sides.map((s) => s.url).join('|');
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 // Pull the approved mockup previews for an invoice so they can be embedded in
-// the PDF. Linked through mockups.quote_id — the quote is what carries every
-// mockup and every printed side; invoices.mockup_id only ever points at one.
-// Any failure here returns an empty list: a slow CDN must not cost the
-// customer their invoice.
+// the PDF.
 async function fetchMockupImages(inv) {
-  const SIDE_COLUMNS = `product_name, preview_image_url, preview_image_url_back,
-                        preview_image_url_sleeve, preview_image_url_sleeve_left`;
   try {
-    const { rows } = inv.quote_id
-      ? await pool.query(
-          `SELECT ${SIDE_COLUMNS} FROM mockups WHERE quote_id = $1 ORDER BY id`,
-          [inv.quote_id],
-        )
-      : inv.mockup_id
-      ? await pool.query(
-          `SELECT ${SIDE_COLUMNS} FROM mockups WHERE id = $1`,
-          [inv.mockup_id],
-        )
-      : { rows: [] };
+    const rows = await mockupRowsFor(inv);
 
     const wanted = rows.flatMap(sidesOf).slice(0, INVOICE_MOCKUP_LIMIT);
     const dropped = rows.flatMap(sidesOf).length - wanted.length;
@@ -498,6 +545,40 @@ function publicPayments(raw) {
     .map((p) => ({ amount: Number(p.amount), method: p.method || null, date: p.date || null }));
 }
 
+// Every mockup on the invoice, shaped the way the public page reads them:
+// the primary's four sides at the top level, the rest as `extra_mockups`.
+//
+// The page has always been able to render many — it was the payload that
+// only ever carried one, so a three-garment invoice printed a single front.
+// Built from the same rows the PDF prints, so the two never disagree about
+// what was proofed.
+async function publicMockupSet(inv) {
+  const rows = await mockupRowsFor(inv);
+  if (rows.length === 0) return null;
+
+  // Keep the invoice's own linked mockup first — it is "Mockup 1" everywhere
+  // else — and fall back to the lowest-id row when it isn't among them.
+  const primaryIdx = inv.mockup_id ? rows.findIndex((r) => r.id === inv.mockup_id) : -1;
+  const primary = rows[primaryIdx >= 0 ? primaryIdx : 0];
+
+  return {
+    mockup_preview_url: primary.preview_image_url || null,
+    mockup_preview_url_back: primary.preview_image_url_back || null,
+    mockup_preview_url_sleeve: primary.preview_image_url_sleeve || null,
+    mockup_preview_url_sleeve_left: primary.preview_image_url_sleeve_left || null,
+    extra_mockups: rows
+      .filter((r) => r !== primary)
+      .slice(0, INVOICE_MOCKUP_LIMIT - 1)
+      .map((r) => ({
+        mockup_id: r.id ?? null,
+        front: r.preview_image_url || null,
+        back: r.preview_image_url_back || null,
+        sleeve: r.preview_image_url_sleeve || null,
+        sleeve_left: r.preview_image_url_sleeve_left || null,
+      })),
+  };
+}
+
 // Public: minimal invoice view (for customer print/share link). Returns only
 // customer-visible fields. Needs ?token= (or an admin/owner session).
 router.get('/public/:id', async (req, res, next) => {
@@ -519,6 +600,9 @@ router.get('/public/:id', async (req, res, next) => {
     // Server-computed so the page, the PDF and the receipt email can never
     // print three different reconciliations of the same charge.
     const receipt = await loadInvoiceReceipt(i);
+    // Falls back to the row's own joined columns if the mockups table has
+    // nothing for this invoice.
+    const mockupSet = await publicMockupSet(i);
     res.json({
       id: i.id,
       invoice_number: i.invoice_number,
@@ -546,10 +630,14 @@ router.get('/public/:id', async (req, res, next) => {
       // Card-surcharge disclosure (network rules require it before payment).
       card_fee_now: owed.amount > 0 ? cardFeeCents(owed.amount) / 100 : 0,
       mockup_id: i.mockup_id,
-      mockup_preview_url: i.mockup_preview_url,
-      mockup_preview_url_back: i.mockup_preview_url_back,
-      mockup_preview_url_sleeve: i.mockup_preview_url_sleeve,
-      mockup_preview_url_sleeve_left: i.mockup_preview_url_sleeve_left,
+      mockup_preview_url: mockupSet?.mockup_preview_url ?? i.mockup_preview_url ?? null,
+      mockup_preview_url_back: mockupSet?.mockup_preview_url_back ?? i.mockup_preview_url_back ?? null,
+      mockup_preview_url_sleeve: mockupSet?.mockup_preview_url_sleeve ?? i.mockup_preview_url_sleeve ?? null,
+      mockup_preview_url_sleeve_left: mockupSet?.mockup_preview_url_sleeve_left ?? i.mockup_preview_url_sleeve_left ?? null,
+      // Second and later garments. Absent from this payload until 2026-12-08,
+      // which is why the print view showed one mockup however many were
+      // proofed.
+      extra_mockups: mockupSet?.extra_mockups ?? [],
       // Linked order, shown as TSB-<id> next to the invoice number.
       quote_id: i.quote_id,
       // Payment history — amount/method/date only; no provider refs or notes.
@@ -791,19 +879,36 @@ router.get('/:id/pdf', async (req, res, next) => {
     }
 
     // Approved mockups, so the invoice shows what was actually printed.
-    // Drawn only when the strip fits above the repeat-order offer — a long
-    // itemized invoice keeps its one-page shape instead of spilling.
+    //
+    // The strip shrinks to the room it has rather than disappearing: four
+    // sides at the full 150pt tile need 138pt of height and the band above
+    // the repeat-order offer is usually nearer 120, so a fixed size meant a
+    // three-garment invoice printed no proofs at all. Tiles scale down to
+    // MIN_TILE and only below that is the strip dropped.
     if (mockups.length > 0) {
       const gap = 12;
+      const labelH = 13;                         // square tiles: the previews
+      const MIN_TILE = 54;                       // are rendered square
       const perRow = Math.min(mockups.length, INVOICE_MOCKUP_PER_ROW);
-      const tileW = Math.min(150, Math.floor((512 - gap * (perRow - 1)) / perRow));
-      const tileH = tileW;                       // square: the previews are
-      const labelH = 13;                         // rendered on a square canvas
-      const rowH = tileH + labelH + 6;
       const rowCount = Math.ceil(mockups.length / perRow);
       const stripTop = afterTotalsY + 14;
+      // The payment-terms / card-fee footnote is drawn at a fixed y below
+      // this strip, so it — not the offer box — is the real ceiling whenever
+      // there is one to print. Without this the tiles printed straight
+      // through the sentence.
+      const hasFootnote = !isPaid || receipt.hasFees;
+      const available = (hasFootnote ? FOOTNOTE_TOP : UPSELL_TOP) - 14 - stripTop;
 
-      if (stripTop + rowH * rowCount <= UPSELL_TOP - 14) {
+      const widthCap = Math.min(150, Math.floor((512 - gap * (perRow - 1)) / perRow));
+      const heightCap = Math.floor(available / rowCount) - labelH - 6;
+      const tileW = Math.min(widthCap, heightCap);
+      const tileH = tileW;
+      const rowH = tileH + labelH + 6;
+
+      if (tileW >= MIN_TILE) {
+        if (tileW < widthCap) {
+          console.log(`[invoices] invoice ${inv.id} PDF mockup tiles scaled to ${tileW}pt to fit the page`);
+        }
         doc.fontSize(9).font('Helvetica-Bold').fillColor('#9ca3af')
           .text(mockups.length > 1 ? 'APPROVED MOCKUPS' : 'APPROVED MOCKUP', 50, afterTotalsY);
 
@@ -830,7 +935,7 @@ router.get('/:id/pdf', async (req, res, next) => {
             .text(m.label, tileX, tileY + tileH + 4, { width: tileW, align: 'center' });
         });
       } else {
-        console.warn(`[invoices] mockups omitted from invoice ${inv.id} PDF — no room above the offer`);
+        console.warn(`[invoices] mockups omitted from invoice ${inv.id} PDF — no room above the offer even at minimum tile size`);
       }
     }
 
@@ -848,7 +953,7 @@ router.get('/:id/pdf', async (req, res, next) => {
         .text(
           `${terms} A ${receipt.cardFeePct}% card processing fee applies to online card `
           + 'payments only — cash and check carry no fee.',
-          50, 630, { align: 'center', width: 512 },
+          50, FOOTNOTE_TOP, { align: 'center', width: 512 },
         );
     } else if (receipt.hasFees) {
       // Paid in full and a fee was collected: say plainly why the statement
@@ -858,7 +963,7 @@ router.get('/:id/pdf', async (req, res, next) => {
           `Paid in full. A ${receipt.cardFeePct}% card processing fee of $${receipt.totalFees.toFixed(2)} `
           + `was collected on the online card payment${receipt.payments.filter((p) => p.fee).length > 1 ? 's' : ''} — total charged to the card was `
           + `$${receipt.totalCharged.toFixed(2)}. Cash and check payments carry no fee.`,
-          50, 630, { align: 'center', width: 512 },
+          50, FOOTNOTE_TOP, { align: 'center', width: 512 },
         );
     }
 
