@@ -640,6 +640,14 @@ router.get('/public/:id', async (req, res, next) => {
       extra_mockups: mockupSet?.extra_mockups ?? [],
       // Linked order, shown as TSB-<id> next to the invoice number.
       quote_id: i.quote_id,
+      // Ready-made PDF link, token included. The page used to build this
+      // from the ?token= in its own URL, which an admin opening the print
+      // view (?print=1) does not have — their session rides in an
+      // Authorization header, and a download anchor cannot send one, so
+      // "Download receipt (PDF)" 403'd for every admin. Handing the link
+      // back from a payload that has already authorized the viewer is no
+      // more exposure than the customer's own emailed link.
+      pdf_url: invoicePdfUrl(i, { absolute: false }),
       // Payment history — amount/method/date only; no provider refs or notes.
       payments: publicPayments(i.payments),
       // Printed-receipt reconciliation: tax backed out of a tax-inclusive
