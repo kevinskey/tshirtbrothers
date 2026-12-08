@@ -379,12 +379,11 @@ export async function buildInvoiceEmailHtml(invoice, paymentUrl) {
       : null,
     Number(invoice.shipping) > 0 ? { label: 'Shipping', value: formatCurrency(invoice.shipping) } : null,
     Number(invoice.discount) > 0 ? { label: 'Discount', value: `&minus;${formatCurrency(invoice.discount)}`, color: '#16a34a', bold: true } : null,
-    { label: 'Invoice Total', value: formatCurrency(invoice.total), bold: true },
-    amountPaid > 0 ? { label: `Payments Received`, value: `&minus;${formatCurrency(amountPaid)}`, color: '#16a34a', bold: true } : null,
-    // The fee is not part of the invoice total — it is shown so the total
-    // and the customer's card statement can be told apart.
+    // Sits with tax, above the total, so the invoice shows one number and
+    // that number is what the card was charged.
     receipt.hasFees ? { label: `Card Processing Fee (${receipt.cardFeePct}%)`, value: formatCurrency(receipt.totalFees) } : null,
-    receipt.hasFees ? { label: 'Total Charged to Card', value: formatCurrency(receipt.totalCharged), bold: true } : null,
+    { label: 'Invoice Total', value: formatCurrency(receipt.grandTotal), bold: true },
+    receipt.paidWithFees > 0 ? { label: `Payments Received`, value: `&minus;${formatCurrency(receipt.paidWithFees)}`, color: '#16a34a', bold: true } : null,
     amountDue > 0 && owedNow.paymentType === 'deposit'
       ? { label: `Balance on delivery`, value: formatCurrency(amountDue - owedNow.amount) }
       : null,
@@ -801,10 +800,15 @@ router.get('/:id/pdf', async (req, res, next) => {
     const labelW = 80;
     const valueW = 100;
     const drawRow = (label, value, opts = {}) => {
+      // `wide` borrows room from the empty column to its left: the default
+      // 80pt label slot wraps anything longer than "Shipping", and a wrapped
+      // label runs straight through the rule under the totals.
+      const lx = opts.wide ? 250 : labelX;
+      const lw = opts.wide ? labelW + (labelX - 250) : labelW;
       doc.fontSize(opts.bold ? 11 : 10)
         .font(opts.bold ? 'Helvetica-Bold' : 'Helvetica')
         .fillColor(opts.color || '#6b7280')
-        .text(label, labelX, totalsY, { width: labelW, align: 'right' });
+        .text(label, lx, totalsY, { width: lw, align: 'right' });
       doc.fillColor(opts.color || BRAND_DARK)
         .text(value, valueX, totalsY, { width: valueW, align: 'right' });
       totalsY += opts.bold ? 20 : 16;
@@ -817,67 +821,29 @@ router.get('/:id/pdf', async (req, res, next) => {
       drawRow(
         receipt.taxRate ? `Tax (${receipt.taxRate}%)` : 'Tax',
         `$${receipt.taxAmount.toFixed(2)}${receipt.taxIncluded ? ' incl.' : ''}`,
+        { wide: true },
       );
     }
     if (Number(inv.shipping) > 0) drawRow('Shipping', `$${Number(inv.shipping).toFixed(2)}`);
     if (Number(inv.discount) > 0) drawRow('Discount', `-$${Number(inv.discount).toFixed(2)}`, { color: '#16a34a' });
+    // The card surcharge sits with tax, above the total, so the one bold
+    // number on the invoice is the one on the customer's card statement.
+    if (receipt.hasFees) {
+      drawRow(`Card processing fee (${receipt.cardFeePct}%)`, `$${receipt.totalFees.toFixed(2)}`, { wide: true });
+    }
     doc.moveTo(380, totalsY).lineTo(562, totalsY).strokeColor('#e5e7eb').stroke();
     totalsY += 6;
-    drawRow('Invoice Total', `$${Number(inv.total).toFixed(2)}`, { bold: true, color: BRAND_DARK });
-    if (Number(inv.amount_paid) > 0) drawRow('Paid', `-$${Number(inv.amount_paid).toFixed(2)}`, { color: '#16a34a' });
+    drawRow('Invoice Total', `$${receipt.grandTotal.toFixed(2)}`, { bold: true, color: BRAND_DARK });
+    if (receipt.paidWithFees > 0) drawRow('Paid', `-$${receipt.paidWithFees.toFixed(2)}`, { color: '#16a34a' });
     doc.moveTo(380, totalsY).lineTo(562, totalsY).strokeColor(BRAND_DARK).lineWidth(1.5).stroke();
     doc.lineWidth(1);
     totalsY += 6;
     drawRow(
       isPaid ? 'Balance' : 'Due',
-      `$${Number(inv.amount_due).toFixed(2)}`,
+      `$${receipt.balance.toFixed(2)}`,
       { bold: true, color: isPaid ? '#16a34a' : BRAND_ORANGE },
     );
 
-    // Card-surcharge reconciliation. The invoice total is merchandise and
-    // tax; the card statement also shows the 3% fee, which is collected as
-    // its own Stripe line and never credited against the total. Printing it
-    // here is what lets the customer tie this page to their statement.
-    if (receipt.hasFees) {
-      // Four rows per payment in the narrow totals column; fall back to the
-      // three-row aggregate when the detail would collide with the
-      // repeat-order offer — or when there are mockups to print, whose strip
-      // is drawn below the totals and would otherwise be squeezed off the
-      // page by a block the customer needs less than the proof images.
-      const detailed = mockups.length === 0
-        && totalsY + 18 + receipt.payments.length * 56 <= UPSELL_TOP - 24;
-
-      totalsY += 14;
-      doc.fontSize(8).font('Helvetica-Bold').fillColor('#9ca3af')
-        .text('CHARGED TO CARD', labelX, totalsY, { width: labelW + valueW, align: 'right' });
-      totalsY += 12;
-
-      if (detailed) {
-        for (const p of receipt.payments) {
-          const when = p.date
-            ? new Date(p.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-            : '';
-          doc.fontSize(8).font('Helvetica').fillColor('#6b7280')
-            .text([when, p.label].filter(Boolean).join(' · '), labelX, totalsY, { width: labelW + valueW, align: 'right' });
-          totalsY += 11;
-          drawRow('Payment', `$${p.applied.toFixed(2)}`);
-          if (p.fee) drawRow(`Card fee (${receipt.cardFeePct}%)`, `$${p.fee.toFixed(2)}`);
-          drawRow('Charged', `$${p.charged.toFixed(2)}`, { bold: true, color: BRAND_DARK });
-          totalsY += 4;
-        }
-        // Across more than one charge, the per-payment grosses don't add
-        // themselves up for the reader.
-        if (receipt.payments.length > 1) {
-          doc.moveTo(380, totalsY).lineTo(562, totalsY).strokeColor('#e5e7eb').stroke();
-          totalsY += 6;
-          drawRow('Total charged', `$${receipt.totalCharged.toFixed(2)}`, { bold: true, color: BRAND_DARK });
-        }
-      } else {
-        drawRow('Payments', `$${receipt.totalApplied.toFixed(2)}`);
-        drawRow(`Card fees (${receipt.cardFeePct}%)`, `$${receipt.totalFees.toFixed(2)}`);
-        drawRow('Total charged', `$${receipt.totalCharged.toFixed(2)}`, { bold: true, color: BRAND_DARK });
-      }
-    }
 
     let afterTotalsY = totalsY + 30;
     if (inv.notes) {
@@ -964,13 +930,12 @@ router.get('/:id/pdf', async (req, res, next) => {
           50, FOOTNOTE_TOP, { align: 'center', width: 512 },
         );
     } else if (receipt.hasFees) {
-      // Paid in full and a fee was collected: say plainly why the statement
-      // reads higher than the invoice total.
+      // One line, since the fee is now a total line of its own: what it was
+      // for, and that paying another way avoids it next time.
       doc.fontSize(9).font('Helvetica').fillColor('#6b7280')
         .text(
-          `Paid in full. A ${receipt.cardFeePct}% card processing fee of $${receipt.totalFees.toFixed(2)} `
-          + `was collected on the online card payment${receipt.payments.filter((p) => p.fee).length > 1 ? 's' : ''} — total charged to the card was `
-          + `$${receipt.totalCharged.toFixed(2)}. Cash and check payments carry no fee.`,
+          `Paid in full. The ${receipt.cardFeePct}% card processing fee applies to online card `
+          + 'payments only — cash and check carry no fee.',
           50, FOOTNOTE_TOP, { align: 'center', width: 512 },
         );
     }
