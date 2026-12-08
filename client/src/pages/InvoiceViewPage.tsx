@@ -34,6 +34,10 @@ interface PublicInvoice {
     taxRate: number | null;
     taxIncluded: boolean;
     total: number;
+    // total + fees collected: what prints as "Invoice Total".
+    grandTotal: number;
+    amountPaid: number;
+    paidWithFees: number;
     payments: Array<{
       date: string | null;
       method: string | null;
@@ -524,17 +528,25 @@ export default function InvoiceViewPage() {
                 <span>Discount</span><span>−${fmt(inv.discount)}</span>
               </div>
             )}
+            {/* The card surcharge sits with tax, above the total, so the
+                one bold number here is the one on the card statement. */}
+            {inv.receipt?.hasFees && (
+              <div className="flex justify-between text-gray-600">
+                <span>Card processing fee ({inv.receipt.cardFeePct}%)</span>
+                <span>${fmt(inv.receipt.totalFees)}</span>
+              </div>
+            )}
             <div className="flex justify-between pt-2 border-t border-gray-200 text-base font-bold text-gray-900">
-              <span>Invoice Total</span><span>${fmt(inv.total)}</span>
+              <span>Invoice Total</span><span>${fmt(inv.receipt?.grandTotal ?? inv.total)}</span>
             </div>
-            {Number(inv.amount_paid) > 0 && (
+            {Number(inv.receipt?.paidWithFees ?? inv.amount_paid) > 0 && (
               <div className="flex justify-between text-green-700 font-semibold">
-                <span>Paid</span><span>−${fmt(inv.amount_paid)}</span>
+                <span>Paid</span><span>−${fmt(inv.receipt?.paidWithFees ?? inv.amount_paid)}</span>
               </div>
             )}
             <div className="flex justify-between pt-2 border-t-2 border-gray-900 text-lg font-bold">
               <span>Balance</span>
-              <span className={Number(inv.amount_due) <= 0 ? 'text-green-700' : 'text-gray-900'}>${fmt(inv.amount_due)}</span>
+              <span className={Number(inv.amount_due) <= 0 ? 'text-green-700' : 'text-gray-900'}>${fmt(inv.receipt?.balance ?? inv.amount_due)}</span>
             </div>
             {/* What the Pay button will charge, when that is less than the
                 balance (a deposit). Read next to "Balance" it answers the
@@ -591,52 +603,27 @@ export default function InvoiceViewPage() {
           </div>
         )}
 
-        {/* Payments received, and what the card was actually charged. The
-            invoice total is merchandise and tax; the 3% surcharge is
-            collected as its own Stripe line and never credited against that
-            total, so without this block the page and the customer's bank
-            statement show two different numbers and nothing explains the
-            gap. Printed from the same server-computed figures as the PDF. */}
+        {/* Payment history. One line per payment showing the gross that hit
+            the card, so the entries add up to the Paid figure above; the fee
+            itself is a total line now rather than a per-payment breakdown. */}
         {(inv.receipt?.payments?.length ?? 0) > 0 ? (
           <div className="mt-6 text-sm border-t border-gray-100 pt-4">
-            <p className="text-xs uppercase font-semibold text-gray-400 mb-2">
-              {inv.receipt!.hasFees ? 'Payments received · charged to card' : 'Payments received'}
-            </p>
-            <ul className="space-y-2">
+            <p className="text-xs uppercase font-semibold text-gray-400 mb-2">Payments received</p>
+            <ul className="space-y-1">
               {inv.receipt!.payments.map((p, i) => (
-                <li key={i} className="text-gray-700">
-                  <div className="flex justify-between">
-                    <span>
-                      {p.date ? new Date(p.date).toLocaleDateString() : ''}
-                      {p.label ? ` · ${p.label}` : ''}
-                    </span>
-                    <span className="font-medium text-green-700">${fmt(p.applied)}</span>
-                  </div>
-                  {p.fee != null && (
-                    <>
-                      <div className="flex justify-between text-xs text-gray-500">
-                        <span className="pl-3">Card processing fee ({inv.receipt!.cardFeePct}%)</span>
-                        <span>${fmt(p.fee)}</span>
-                      </div>
-                      <div className="flex justify-between text-xs font-semibold text-gray-700">
-                        <span className="pl-3">Charged to card</span>
-                        <span>${fmt(p.charged)}</span>
-                      </div>
-                    </>
-                  )}
+                <li key={i} className="flex justify-between text-gray-700">
+                  <span>
+                    {p.date ? new Date(p.date).toLocaleDateString() : ''}
+                    {p.label ? ` · ${p.label}` : ''}
+                  </span>
+                  <span className="font-medium text-green-700">${fmt(p.charged)}</span>
                 </li>
               ))}
             </ul>
-            {inv.receipt!.hasFees && inv.receipt!.payments.length > 1 && (
-              <div className="flex justify-between border-t border-gray-100 mt-2 pt-2 text-sm font-bold text-gray-900">
-                <span>Total charged to card</span>
-                <span>${fmt(inv.receipt!.totalCharged)}</span>
-              </div>
-            )}
             {inv.receipt!.hasFees && (
               <p className="text-xs text-gray-500 mt-2">
                 The {inv.receipt!.cardFeePct}% card processing fee applies to online card payments
-                only and is not part of the invoice total — cash and check payments carry no fee.
+                only — cash and check payments carry no fee.
               </p>
             )}
           </div>

@@ -127,10 +127,11 @@ test('a refund or short capture below the credited amount is left alone', () => 
   assert.equal(lines[0].fromStripe, false);
 });
 
-test('the full receipt reconciles the invoice total against the card statement', () => {
+test('the printed total carries the fee, and ties to the card statement', () => {
   const r = buildInvoiceReceipt({
     invoice: {
       subtotal: 538.75, tax: 0, shipping: 0, discount: 0, total: 538.75,
+      amount_paid: 538.75, amount_due: 0,
       payments: [
         { amount: 200, method: 'stripe', note: 'deposit', card_fee: 6 },
         { amount: 338.75, method: 'stripe', card_fee: 10.16 },
@@ -141,29 +142,67 @@ test('the full receipt reconciles the invoice total against the card statement',
   assert.equal(r.merchandise, 500);
   assert.equal(r.taxAmount, 38.75);
   assert.equal(r.taxIncluded, true);
-  assert.equal(r.total, 538.75);
-  assert.equal(r.totalApplied, 538.75);
+  assert.equal(r.total, 538.75);          // the stored total, untouched
   assert.equal(r.totalFees, 16.16);
-  assert.equal(r.totalCharged, 554.91);
+  assert.equal(r.grandTotal, 554.91);     // what prints as "Invoice Total"
+  assert.equal(r.paidWithFees, 554.91);
   assert.equal(r.balance, 0);
-  assert.equal(r.hasFees, true);
-  assert.equal(r.cardFeePct, 3);
+  // Merchandise + tax + fee must equal the printed total, or the invoice
+  // does not add up on its face.
+  assert.equal(+(r.merchandise + r.taxAmount + r.totalFees).toFixed(2), r.grandTotal);
+  assert.equal(r.grandTotal - r.paidWithFees, r.balance);
+});
+
+test('a part-paid invoice keeps its real balance once the fee is in the total', () => {
+  const r = buildInvoiceReceipt({
+    invoice: {
+      subtotal: 1000, tax: 0, total: 1000, amount_paid: 400, amount_due: 600,
+      payments: [{ amount: 400, method: 'stripe', card_fee: 12 }],
+    },
+  });
+  assert.equal(r.grandTotal, 1012);
+  assert.equal(r.paidWithFees, 412);
+  assert.equal(r.balance, 600);           // unchanged — the fee is not a credit
+  assert.equal(r.grandTotal - r.paidWithFees, r.balance);
 });
 
 test('an unpaid invoice reports its balance and claims no fees', () => {
-  const r = buildInvoiceReceipt({ invoice: { subtotal: 500, tax: 38.75, total: 538.75, payments: [] } });
+  const r = buildInvoiceReceipt({
+    invoice: { subtotal: 500, tax: 38.75, total: 538.75, amount_paid: 0, amount_due: 538.75, payments: [] },
+  });
+  assert.equal(r.grandTotal, 538.75);
   assert.equal(r.balance, 538.75);
+  assert.equal(r.paidWithFees, 0);
   assert.equal(r.hasFees, false);
   assert.deepEqual(r.payments, []);
 });
 
-test('fees never inflate what was credited against the total', () => {
+test('fees never count as money credited against the merchandise', () => {
   const r = buildInvoiceReceipt({
-    invoice: { subtotal: 100, tax: 0, total: 100, payments: [{ amount: 100, method: 'stripe', card_fee: 3 }] },
+    invoice: {
+      subtotal: 100, tax: 0, total: 100, amount_paid: 100, amount_due: 0,
+      payments: [{ amount: 100, method: 'stripe', card_fee: 3 }],
+    },
   });
-  assert.equal(r.totalApplied, 100);
+  assert.equal(r.totalApplied, 100);      // against the invoice
+  assert.equal(r.totalCharged, 103);      // against the card
+  assert.equal(r.grandTotal, 103);
   assert.equal(r.balance, 0);
-  assert.equal(r.totalCharged, 103);
+});
+
+test('a drifting payments[] cannot move the balance', () => {
+  // Older rows exist whose payments array does not sum to amount_paid. The
+  // printed Paid/Balance come from the invoice's own columns so the three
+  // numbers always agree on the page.
+  const r = buildInvoiceReceipt({
+    invoice: {
+      subtotal: 500, tax: 0, total: 500, amount_paid: 500, amount_due: 0,
+      payments: [{ amount: 200, method: 'stripe', card_fee: 6 }],
+    },
+  });
+  assert.equal(r.grandTotal, 506);
+  assert.equal(r.paidWithFees, 506);
+  assert.equal(r.balance, 0);
 });
 
 test('the surcharge arithmetic is unchanged', () => {

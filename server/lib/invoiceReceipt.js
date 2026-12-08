@@ -221,19 +221,35 @@ export function buildInvoiceReceipt({ invoice, quoteBreakdown = null, stripeChar
   const totalCharged = money(payments.reduce((s, p) => s + p.charged, 0));
   const total = money(inv.total);
 
+  // What PRINTS as the total: the stored total plus any fee collected, so
+  // the one bold number on the invoice is the number on the card statement.
+  // Doc's call 2026-12-08 — a customer reading an invoice wants one total,
+  // not a total and a reconciliation beneath it.
+  //
+  // Paid and Balance are derived from the invoice's own amount_paid /
+  // amount_due rather than from payments[], which on older rows can sum to
+  // something else; this way grandTotal − paidWithFees === balance always,
+  // whatever the payment history looks like.
+  const amountPaid = money(inv.amount_paid);
+  const grandTotal = money(total + totalFees);
+  const paidWithFees = money(amountPaid + totalFees);
+  const balance = inv.amount_due != null ? money(inv.amount_due) : money(total - amountPaid);
+
   return {
     ...taxView,
     shipping: money(inv.shipping),
     discount: money(inv.discount),
     total,
+    grandTotal,
+    amountPaid,
+    paidWithFees,
     payments,
     totalApplied,
     totalFees,
     totalCharged,
-    // Any fee at all means the invoice total and the card statement differ,
-    // which is the whole reason this block gets printed.
+    // Any fee at all means the printed total carries one.
     hasFees: totalFees > 0,
-    balance: money(total - totalApplied),
+    balance,
     cardFeePct: +(CARD_FEE_PCT * 100).toFixed(2),
   };
 }

@@ -1010,12 +1010,11 @@ export async function buildPaidReceiptHtml(invoice) {
       : null,
     Number(invoice.shipping) > 0 ? { label: 'Shipping', value: formatCurrency(invoice.shipping) } : null,
     Number(invoice.discount) > 0 ? { label: 'Discount', value: `&minus;${formatCurrency(invoice.discount)}`, color: '#16a34a', bold: true } : null,
-    { label: 'Invoice Total', value: formatCurrency(invoice.total), bold: true },
-    { label: 'Payments Received', value: `&minus;${formatCurrency(invoice.amount_paid)}`, color: '#16a34a', bold: true },
     receipt.hasFees ? { label: `Card Processing Fee (${receipt.cardFeePct}%)`, value: formatCurrency(receipt.totalFees) } : null,
-    receipt.hasFees ? { label: 'Total Charged to Card', value: formatCurrency(receipt.totalCharged), bold: true } : null,
+    { label: 'Invoice Total', value: formatCurrency(receipt.grandTotal), bold: true },
+    { label: 'Payments Received', value: `&minus;${formatCurrency(receipt.paidWithFees)}`, color: '#16a34a', bold: true },
   ].filter(Boolean);
-  const balance = Math.max(0, Number(invoice.total || 0) - Number(invoice.amount_paid || 0));
+  const balance = Math.max(0, receipt.balance);
 
   const html = theme.emailShell({
     title: `Receipt — Invoice ${invoice.invoice_number}`,
