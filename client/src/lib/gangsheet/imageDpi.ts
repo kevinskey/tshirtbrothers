@@ -117,6 +117,29 @@ export function readJpegDpi(buf: ArrayBuffer): number | null {
   return null;
 }
 
+/** How much of a file we need to find resolution metadata. */
+const HEAD_BYTES = 65536;
+
+/**
+ * Point a Spaces URL at the CDN edge, which is the only one of the two hosts
+ * that answers with CORS headers.
+ *
+ * `publicUrl()` on the server builds `<bucket>.<region>.cdn.digitaloceanspaces.com`,
+ * but older rows still hold the direct `<bucket>.<region>.digitaloceanspaces.com`
+ * form from before that was centralised. The direct host serves the bytes fine
+ * — an `<img>` tag never cares — but returns no `access-control-allow-origin`,
+ * so a `fetch()` against it is blocked and we'd silently lose the DPI. Both
+ * hosts serve identical objects, so rewriting is safe.
+ *
+ * Anything that isn't a Spaces URL passes through untouched.
+ */
+function corsableSpacesUrl(url: string): string {
+  return url.replace(
+    /^(https:\/\/[a-z0-9-]+\.[a-z0-9-]+)\.digitaloceanspaces\.com\//i,
+    '$1.cdn.digitaloceanspaces.com/',
+  );
+}
+
 /**
  * Read the authored DPI from a File, or null when the file doesn't declare a
  * trustworthy one. Only the head of the file is read — resolution metadata
@@ -124,10 +147,153 @@ export function readJpegDpi(buf: ArrayBuffer): number | null {
  */
 export async function readImageDpiFromFile(file: File): Promise<number | null> {
   try {
-    const head = await file.slice(0, 65536).arrayBuffer();
+    const head = await file.slice(0, HEAD_BYTES).arrayBuffer();
     const dpi = readPngDpi(head) ?? readJpegDpi(head);
     return isUsableDpi(dpi) ? Math.round(dpi) : null;
   } catch {
     return null; // unreadable metadata must never block an import
   }
+}
+
+/**
+ * Same, for a design that arrives as a URL rather than a File — the Design Lab
+ * library, a past quote, a DTF order, the art library.
+ *
+ * Streams the response and stops after the first 64 KB instead of sending a
+ * Range header. Our Spaces CDN does allow `range` on preflight, but a plain
+ * GET is a CORS-simple request: no preflight round trip, and it keeps working
+ * if a design ever gets served from a host with a stricter policy.
+ *
+ * Returns null on any failure — a cross-origin block, a 404, an object with no
+ * metadata. Callers fall back to the legacy sizing heuristic, so a failure here
+ * is never worse than the old behaviour.
+ */
+export async function readImageDpiFromUrl(url: string): Promise<number | null> {
+  try {
+    const res = await fetch(corsableSpacesUrl(url), { mode: 'cors', credentials: 'omit' });
+    if (!res.ok || !res.body) return null;
+
+    const reader = res.body.getReader();
+    const parts: Uint8Array[] = [];
+    let got = 0;
+    try {
+      while (got < HEAD_BYTES) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) { parts.push(value); got += value.length; }
+      }
+    } finally {
+      // Stop the transfer; we only ever wanted the header.
+      void reader.cancel().catch(() => {});
+    }
+    if (!got) return null;
+
+    const head = new Uint8Array(got);
+    let o = 0;
+    for (const p of parts) { head.set(p, o); o += p.length; }
+
+    const dpi = readPngDpi(head.buffer) ?? readJpegDpi(head.buffer);
+    return isUsableDpi(dpi) ? Math.round(dpi) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Write a pHYs chunk into a PNG data URL, replacing any existing one.
+ *
+ * The builder trims transparent padding before upload, and that trip through a
+ * <canvas> drops every ancillary chunk — so a design uploaded to the library
+ * arrives there with its resolution already destroyed, and re-importing it
+ * later has nothing to read. Re-stamping the authored DPI onto the trimmed
+ * bytes keeps the physical size recoverable.
+ *
+ * Trimming does not change the DPI: it removes genuinely empty pixels, so the
+ * design is physically smaller at the same resolution.
+ *
+ * Returns the input unchanged if it isn't a PNG data URL or anything fails —
+ * never block an upload over metadata.
+ */
+export function stampPngDpi(dataUrl: string, dpi: number): string {
+  try {
+    if (!dataUrl.startsWith('data:image/png;base64,')) return dataUrl;
+    if (!isUsableDpi(dpi)) return dataUrl;
+
+    const b64 = dataUrl.slice('data:image/png;base64,'.length);
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+
+    const view = new DataView(bytes.buffer);
+    // Walk to the end of IHDR, dropping any pHYs we find on the way.
+    let off = 8;
+    let insertAt = -1;
+    const drop: Array<[number, number]> = [];
+    while (off + 8 <= bytes.length) {
+      const len = view.getUint32(off);
+      const type = readAscii(bytes, off + 4, 4);
+      const total = 12 + len;
+      if (type === 'IHDR') insertAt = off + total;
+      else if (type === 'pHYs') drop.push([off, total]);
+      if (type === 'IDAT' || type === 'IEND') break;
+      off += total;
+    }
+    if (insertAt < 0) return dataUrl; // no IHDR — not a PNG we understand
+
+    const ppm = Math.round(dpi / METRES_PER_INCH);
+    const data = new Uint8Array(9);
+    const ddv = new DataView(data.buffer);
+    ddv.setUint32(0, ppm);
+    ddv.setUint32(4, ppm);
+    data[8] = 1; // unit: metres
+    const chunk = buildPngChunk('pHYs', data);
+
+    // Assemble: everything up to insertAt, the new chunk, then the rest minus
+    // any old pHYs.
+    const keep: Uint8Array[] = [bytes.subarray(0, insertAt), chunk];
+    let cursor = insertAt;
+    for (const [start, total] of drop) {
+      if (start < cursor) continue;
+      keep.push(bytes.subarray(cursor, start));
+      cursor = start + total;
+    }
+    keep.push(bytes.subarray(cursor));
+
+    const outLen = keep.reduce((n, p) => n + p.length, 0);
+    const out = new Uint8Array(outLen);
+    let o = 0;
+    for (const p of keep) { out.set(p, o); o += p.length; }
+
+    let s = '';
+    for (let i = 0; i < out.length; i++) s += String.fromCharCode(out[i] ?? 0);
+    return `data:image/png;base64,${btoa(s)}`;
+  } catch {
+    return dataUrl;
+  }
+}
+
+/** CRC-32 over a PNG chunk's type+data, per the PNG spec. */
+function pngCrc32(buf: Uint8Array): number {
+  let c: number;
+  let crc = 0xffffffff;
+  for (let n = 0; n < buf.length; n++) {
+    c = (crc ^ (buf[n] ?? 0)) & 0xff;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crc = (crc >>> 8) ^ c;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildPngChunk(type: string, data: Uint8Array): Uint8Array {
+  const t = new TextEncoder().encode(type);
+  const out = new Uint8Array(12 + data.length);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, data.length);
+  out.set(t, 4);
+  out.set(data, 8);
+  const body = new Uint8Array(4 + data.length);
+  body.set(t, 0);
+  body.set(data, 4);
+  dv.setUint32(8 + data.length, pngCrc32(body));
+  return out;
 }

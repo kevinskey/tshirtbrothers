@@ -31,7 +31,7 @@ const built = await esbuild.build({
 });
 const tmp = join(tmpdir(), 'tsb-gangsheet-dpi-test.mjs');
 writeFileSync(tmp, built.outputFiles[0].text);
-const { readPngDpi, readJpegDpi, readImageDpiFromFile } = await import(tmp);
+const { readPngDpi, readJpegDpi, readImageDpiFromFile, readImageDpiFromUrl, stampPngDpi } = await import(tmp);
 
 // ── fixture builders: real bytes, not mocks ──────────────────────────────
 function crc32(buf) {
@@ -207,4 +207,104 @@ test('import sizing: clamps a design wider than the roll', () => {
 
 test('import sizing: falls back to the heuristic with no metadata', () => {
   assert.equal(importedWidth(1200, null), 6);
+});
+
+// ── stampPngDpi: put back what the canvas trim destroyed ─────────────────
+const toDataUrl = (buf) => {
+  const b = new Uint8Array(buf);
+  let s = '';
+  for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+  return 'data:image/png;base64,' + Buffer.from(s, 'binary').toString('base64');
+};
+const fromDataUrl = (u) =>
+  Uint8Array.from(Buffer.from(u.split(',')[1], 'base64')).buffer;
+
+test('stampPngDpi: a stripped PNG round-trips back to 300 DPI', () => {
+  const stripped = toDataUrl(makePng());               // no pHYs, as canvas emits
+  assert.equal(readPngDpi(fromDataUrl(stripped)), null);
+  const stamped = stampPngDpi(stripped, 300);
+  assert.equal(Math.round(readPngDpi(fromDataUrl(stamped))), 300);
+});
+
+test('stampPngDpi: replaces an existing pHYs rather than duplicating it', () => {
+  const stamped = stampPngDpi(toDataUrl(makePng({ dpi: 150 })), 600);
+  const buf = fromDataUrl(stamped);
+  assert.equal(Math.round(readPngDpi(buf)), 600);
+  // exactly one pHYs chunk survives
+  const bytes = new Uint8Array(buf);
+  let count = 0;
+  for (let i = 0; i < bytes.length - 4; i++) {
+    if (String.fromCharCode(bytes[i], bytes[i+1], bytes[i+2], bytes[i+3]) === 'pHYs') count++;
+  }
+  assert.equal(count, 1);
+});
+
+test('stampPngDpi: leaves non-PNG data URLs untouched', () => {
+  const jpg = 'data:image/jpeg;base64,AAAA';
+  assert.equal(stampPngDpi(jpg, 300), jpg);
+});
+
+test('stampPngDpi: refuses to stamp an untrustworthy DPI', () => {
+  const stripped = toDataUrl(makePng());
+  assert.equal(stampPngDpi(stripped, 72), stripped);
+});
+
+test('stampPngDpi: output is still a decodable PNG (chunk walk reaches IEND)', () => {
+  const bytes = new Uint8Array(fromDataUrl(stampPngDpi(toDataUrl(makePng()), 300)));
+  const dv = new DataView(bytes.buffer);
+  let off = 8, sawIHDR = false, sawIEND = false;
+  while (off + 8 <= bytes.length) {
+    const len = dv.getUint32(off);
+    const type = String.fromCharCode(bytes[off+4], bytes[off+5], bytes[off+6], bytes[off+7]);
+    if (type === 'IHDR') sawIHDR = true;
+    if (type === 'IEND') { sawIEND = true; break; }
+    off += 12 + len;
+  }
+  assert.ok(sawIHDR, 'IHDR present');
+  assert.ok(sawIEND, 'chunk walk reached IEND -- lengths are self-consistent');
+});
+
+// ── readImageDpiFromUrl ──────────────────────────────────────────────────
+test('readImageDpiFromUrl: reads DPI from a streamed response', async () => {
+  const buf = makePng({ dpi: 300 });
+  globalThis.fetch = async () => new Response(buf, { status: 200 });
+  assert.equal(await readImageDpiFromUrl('https://example.test/a.png'), 300);
+});
+
+test('readImageDpiFromUrl: null on a non-ok response', async () => {
+  globalThis.fetch = async () => new Response('nope', { status: 404 });
+  assert.equal(await readImageDpiFromUrl('https://example.test/missing.png'), null);
+});
+
+test('readImageDpiFromUrl: null when fetch throws (CORS block)', async () => {
+  globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  assert.equal(await readImageDpiFromUrl('https://example.test/blocked.png'), null);
+});
+
+test('readImageDpiFromUrl: null for an object with no metadata', async () => {
+  globalThis.fetch = async () => new Response(makePng(), { status: 200 });
+  assert.equal(await readImageDpiFromUrl('https://example.test/plain.png'), null);
+});
+
+// ── Spaces CDN rewrite (the direct bucket host sends no CORS headers) ────
+test('readImageDpiFromUrl: rewrites a direct Spaces URL to the CDN host', async () => {
+  let seen = null;
+  globalThis.fetch = async (u) => { seen = u; return new Response(makePng({ dpi: 300 }), { status: 200 }); };
+  await readImageDpiFromUrl('https://tshirtbrothers.atl1.digitaloceanspaces.com/designs/a.png');
+  assert.equal(seen, 'https://tshirtbrothers.atl1.cdn.digitaloceanspaces.com/designs/a.png');
+});
+
+test('readImageDpiFromUrl: leaves an already-CDN URL alone', async () => {
+  let seen = null;
+  globalThis.fetch = async (u) => { seen = u; return new Response(makePng({ dpi: 300 }), { status: 200 }); };
+  const cdn = 'https://tshirtbrothers.atl1.cdn.digitaloceanspaces.com/designs/a.png';
+  await readImageDpiFromUrl(cdn);
+  assert.equal(seen, cdn);
+});
+
+test('readImageDpiFromUrl: leaves a non-Spaces URL alone', async () => {
+  let seen = null;
+  globalThis.fetch = async (u) => { seen = u; return new Response(makePng({ dpi: 300 }), { status: 200 }); };
+  await readImageDpiFromUrl('https://example.test/x.png');
+  assert.equal(seen, 'https://example.test/x.png');
 });
