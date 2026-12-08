@@ -858,7 +858,12 @@ router.get('/:id/pdf', async (req, res, next) => {
         .text(receipt.payments.length > 1 ? 'PAYMENTS' : 'PAYMENT', 50, payY);
       payY += 13;
 
+      let shown = 0;
       for (const p of receipt.payments.slice(0, PDF_PAYMENT_LIMIT)) {
+        // Each entry is up to ~42pt; stop before the block reaches the
+        // footnote band rather than printing over it.
+        if (payY + 42 > FOOTNOTE_TOP - 14) break;
+        shown += 1;
         const when = p.date
           ? new Date(p.date).toLocaleString('en-US', {
             month: 'short', day: 'numeric', year: 'numeric',
@@ -885,22 +890,89 @@ router.get('/:id/pdf', async (req, res, next) => {
         }
         payY += 4;
       }
-      if (receipt.payments.length > PDF_PAYMENT_LIMIT) {
+      if (receipt.payments.length > shown) {
         doc.fontSize(8).font('Helvetica').fillColor('#9ca3af')
-          .text(`+ ${receipt.payments.length - PDF_PAYMENT_LIMIT} more payment(s)`, 50, payY, { width: 300 });
+          .text(`+ ${receipt.payments.length - shown} more payment(s)`, 50, payY, { width: 300 });
         payY += 10;
       }
       paymentsBottom = payY;
     }
 
 
-    // Notes and the mockup strip run full width, so they clear whichever
-    // column ran longer.
-    let afterTotalsY = Math.max(totalsY + 30, paymentsBottom + 10);
+    // Everything below the totals — notes, the mockup strip, the terms
+    // footnote — has to fit the band above the repeat-order offer. A long
+    // itemized invoice pushes the totals INTO that band, and when it did,
+    // the notes printed under the offer box or off the paper entirely:
+    // invoice 134's delivery note was saved and never appeared. Content now
+    // flows to a second page rather than being lost.
+    //
+    // The footnote is measured first because it reserves the bottom of the
+    // band, and it is drawn last.
+    const footnoteText = !isPaid
+      ? (() => {
+        const owedTerms = computeAmountOwed(inv);
+        const terms = owedTerms.paymentType === 'deposit'
+          ? `Payment terms: ${owedTerms.depositPercent}% deposit ($${owedTerms.amount.toFixed(2)}) due upon receipt; remaining balance due on delivery.`
+          : owedTerms.paymentType === 'balance'
+          ? 'Payment terms: remaining balance due on delivery.'
+          : 'Payment terms: due upon receipt.';
+        // Surcharge disclosure before the fact, matching the invoice page —
+        // the card networks require the customer be told before they pay.
+        return `${terms} A ${receipt.cardFeePct}% card processing fee applies to online card `
+          + 'payments only — cash and check carry no fee.';
+      })()
+      : receipt.hasFees
+      ? `Paid in full. The ${receipt.cardFeePct}% card processing fee applies to online card `
+        + 'payments only — cash and check carry no fee.'
+      : null;
+
+    // Orange footer band, mirroring the masthead. The band sits below the
+    // 50pt bottom margin, and PDFKit answers text past that margin by opening
+    // a new page — so drop the margin to zero first, or the footer lands on
+    // page 2 and the invoice goes out a page longer than it should.
+    // A function because an overflowing invoice has to stamp page one before
+    // moving on.
+    const drawFooterBand = () => {
+      doc.page.margins.bottom = 0;
+      doc.rect(0, PAGE_H - 46, PAGE_W, 46).fill(BRAND_ORANGE);
+      doc.fontSize(9).font('Helvetica-Bold').fillColor('#ffffff')
+        .text('T-SHIRT BROTHERS  ·  tshirtbrothers.com  ·  (470) 622-1392',
+          50, PAGE_H - 34, { width: 512, align: 'center' });
+      doc.fontSize(8).font('Helvetica').fillColor('#ffedd5')
+        .text('Screen Printing  ·  DTF Transfers  ·  Embroidery  ·  Rhinestones  ·  Fairburn, GA',
+          50, PAGE_H - 21, { width: 512, align: 'center' });
+    };
+
+    doc.fontSize(9).font('Helvetica');
+    const footnoteH = footnoteText ? doc.heightOfString(footnoteText, { width: 512 }) : 0;
+    // Nothing may flow past here; the footnote sits in the gap beneath.
+    const bandLimit = UPSELL_TOP - 10 - (footnoteText ? footnoteH + 8 : 0);
+
+    let flowY = Math.max(totalsY + 30, paymentsBottom + 10);
+    let continued = false;
+    // Opens the overflow page once, keeping page one's footer band.
+    const ensureRoom = (needed) => {
+      if (flowY + needed <= bandLimit || continued) return;
+      drawFooterBand();
+      doc.addPage();
+      continued = true;
+      // A slim continuation masthead, so page two reads as part of the
+      // invoice rather than a loose sheet of text.
+      doc.rect(0, 0, PAGE_W, 56).fill(BRAND_ORANGE);
+      doc.fontSize(13).font('Helvetica-Bold').fillColor('#ffffff')
+        .text('T-SHIRT BROTHERS', 50, 20);
+      doc.fontSize(10).font('Helvetica').fillColor('#ffedd5')
+        .text(`Invoice ${inv.invoice_number} · continued`, 300, 22, { width: 262, align: 'right' });
+      flowY = 86;
+    };
+
     if (inv.notes) {
-      doc.fontSize(9).font('Helvetica-Bold').fillColor('#9ca3af').text('NOTES', 50, afterTotalsY);
-      doc.fontSize(10).font('Helvetica').fillColor('#4b5563').text(String(inv.notes), 50, afterTotalsY + 14, { width: 512 });
-      afterTotalsY = doc.y + 16;
+      const text = String(inv.notes);
+      doc.fontSize(10).font('Helvetica');
+      ensureRoom(14 + doc.heightOfString(text, { width: 512 }));
+      doc.fontSize(9).font('Helvetica-Bold').fillColor('#9ca3af').text('NOTES', 50, flowY);
+      doc.fontSize(10).font('Helvetica').fillColor('#4b5563').text(text, 50, flowY + 14, { width: 512 });
+      flowY = doc.y + 16;
     }
 
     // Approved mockups, so the invoice shows what was actually printed.
@@ -916,13 +988,11 @@ router.get('/:id/pdf', async (req, res, next) => {
       const MIN_TILE = 54;                       // are rendered square
       const perRow = Math.min(mockups.length, INVOICE_MOCKUP_PER_ROW);
       const rowCount = Math.ceil(mockups.length / perRow);
-      const stripTop = afterTotalsY + 14;
-      // The payment-terms / card-fee footnote is drawn at a fixed y below
-      // this strip, so it — not the offer box — is the real ceiling whenever
-      // there is one to print. Without this the tiles printed straight
-      // through the sentence.
-      const hasFootnote = !isPaid || receipt.hasFees;
-      const available = (hasFootnote ? FOOTNOTE_TOP : UPSELL_TOP) - 14 - stripTop;
+      // The footnote, not the offer box, is the real ceiling whenever there
+      // is one to print — without this the tiles ran through the sentence.
+      ensureRoom(14 + rowCount * (MIN_TILE + labelH + 6));
+      const stripTop = flowY + 14;
+      const available = bandLimit - stripTop;
 
       const widthCap = Math.min(150, Math.floor((512 - gap * (perRow - 1)) / perRow));
       const heightCap = Math.floor(available / rowCount) - labelH - 6;
@@ -935,7 +1005,7 @@ router.get('/:id/pdf', async (req, res, next) => {
           console.log(`[invoices] invoice ${inv.id} PDF mockup tiles scaled to ${tileW}pt to fit the page`);
         }
         doc.fontSize(9).font('Helvetica-Bold').fillColor('#9ca3af')
-          .text(mockups.length > 1 ? 'APPROVED MOCKUPS' : 'APPROVED MOCKUP', 50, afterTotalsY);
+          .text(mockups.length > 1 ? 'APPROVED MOCKUPS' : 'APPROVED MOCKUP', 50, flowY);
 
         mockups.forEach((m, i) => {
           const row = Math.floor(i / perRow);
@@ -959,36 +1029,17 @@ router.get('/:id/pdf', async (req, res, next) => {
           doc.fontSize(8).font('Helvetica').fillColor('#6b7280')
             .text(m.label, tileX, tileY + tileH + 4, { width: tileW, align: 'center' });
         });
+        flowY = stripTop + rowH * rowCount;
       } else {
         console.warn(`[invoices] mockups omitted from invoice ${inv.id} PDF — no room above the offer even at minimum tile size`);
       }
     }
 
-    if (!isPaid) {
-      const owedTerms = computeAmountOwed(inv);
-      const terms = owedTerms.paymentType === 'deposit'
-        ? `Payment terms: ${owedTerms.depositPercent}% deposit ($${owedTerms.amount.toFixed(2)}) due upon receipt; remaining balance due on delivery.`
-        : owedTerms.paymentType === 'balance'
-        ? 'Payment terms: remaining balance due on delivery.'
-        : 'Payment terms: due upon receipt.';
-      // Surcharge disclosure before the fact, matching the invoice page —
-      // the card networks require the customer be told before they pay, and
-      // it explains in advance why the statement will read higher.
+    // Anchored just above the offer box, or pushed below the content when
+    // that ran long — never on top of it.
+    if (footnoteText) {
       doc.fontSize(9).font('Helvetica').fillColor('#6b7280')
-        .text(
-          `${terms} A ${receipt.cardFeePct}% card processing fee applies to online card `
-          + 'payments only — cash and check carry no fee.',
-          50, FOOTNOTE_TOP, { align: 'center', width: 512 },
-        );
-    } else if (receipt.hasFees) {
-      // One line, since the fee is now a total line of its own: what it was
-      // for, and that paying another way avoids it next time.
-      doc.fontSize(9).font('Helvetica').fillColor('#6b7280')
-        .text(
-          `Paid in full. The ${receipt.cardFeePct}% card processing fee applies to online card `
-          + 'payments only — cash and check carry no fee.',
-          50, FOOTNOTE_TOP, { align: 'center', width: 512 },
-        );
+        .text(footnoteText, 50, Math.max(flowY + 8, FOOTNOTE_TOP), { align: 'center', width: 512 });
     }
 
     // Repeat-order offer. THANKS10 is a real standing code in the promotions
@@ -1001,18 +1052,7 @@ router.get('/:id/pdf', async (req, res, next) => {
       .text('Use code THANKS10 at tshirtbrothers.com — thank you for your business!',
         50, UPSELL_TOP + 38, { width: 512, align: 'center' });
 
-    // Orange footer band, mirroring the masthead. The band sits below the
-    // 50pt bottom margin, and PDFKit answers text past that margin by opening
-    // a new page — so drop the margin to zero first, or the footer lands on
-    // page 2 and the invoice goes out three pages long.
-    doc.page.margins.bottom = 0;
-    doc.rect(0, PAGE_H - 46, PAGE_W, 46).fill(BRAND_ORANGE);
-    doc.fontSize(9).font('Helvetica-Bold').fillColor('#ffffff')
-      .text('T-SHIRT BROTHERS  ·  tshirtbrothers.com  ·  (470) 622-1392',
-        50, PAGE_H - 34, { width: 512, align: 'center' });
-    doc.fontSize(8).font('Helvetica').fillColor('#ffedd5')
-      .text('Screen Printing  ·  DTF Transfers  ·  Embroidery  ·  Rhinestones  ·  Fairburn, GA',
-        50, PAGE_H - 21, { width: 512, align: 'center' });
+    drawFooterBand();
 
     doc.end();
   } catch (err) { next(err); }
