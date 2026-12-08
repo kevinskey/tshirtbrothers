@@ -70,6 +70,9 @@ interface PublicInvoice {
     sleeve_left?: string | null;
   }> | null;
   quote_id?: number | string | null;
+  // Token-carrying PDF link, built server-side so it works for an admin
+  // print view as well as a customer's emailed link.
+  pdf_url?: string | null;
 }
 
 // Line total for one invoice item. The admin editor never stores a per-line
@@ -653,7 +656,10 @@ export default function InvoiceViewPage() {
 
         <div className="mt-6 flex flex-wrap justify-center gap-3 print:hidden">
           <a
-            href={`/api/invoices/${inv.id}/pdf${token ? `?token=${encodeURIComponent(token)}` : ''}`}
+            // Server-built, token included — an admin arriving via ?print=1
+            // has no token in the URL to borrow, and the anchor cannot send
+            // their session header.
+            href={inv.pdf_url || `/api/invoices/${inv.id}/pdf${token ? `?token=${encodeURIComponent(token)}` : ''}`}
             target="_blank"
             rel="noopener"
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-gray-300 text-sm font-medium text-gray-700 hover:bg-gray-50"
