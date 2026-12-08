@@ -56,11 +56,24 @@ async function loadStripeCharges(invoice) {
   const fromCharge = (charge, fallbackCents) => {
     const cents = Number(charge?.amount_captured ?? fallbackCents ?? 0);
     if (!Number.isFinite(cents) || cents <= 0) return null;
-    const card = charge?.payment_method_details?.card || null;
+    const details = charge?.payment_method_details || null;
+    const card = details?.card || null;
     return {
       amount: cents / 100,
       brand: card?.brand || null,
       last4: card?.last4 || null,
+      // credit / debit / prepaid — a customer reconciling a receipt wants to
+      // know which of their cards this was.
+      funding: card?.funding || null,
+      // apple_pay, google_pay, link… present only when one was used.
+      wallet: card?.wallet?.type || null,
+      // Country of issue is what distinguishes two cards with the same last4.
+      network: card?.network || null,
+      type: details?.type || null,
+      // The id the customer's bank and our dashboard both key on, printed so
+      // a disputed charge can be looked up from the paper.
+      reference: charge?.id || null,
+      authorized: charge?.created ? new Date(charge.created * 1000).toISOString() : null,
       receiptUrl: charge?.receipt_url || null,
     };
   };

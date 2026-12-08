@@ -57,6 +57,8 @@ function sidesOf(m) {
 
 // Top edge of the repeat-order offer box; the mockup strip has to clear it.
 const UPSELL_TOP = 664;
+// Payments itemized on the PDF before it falls back to a "+N more" line.
+const PDF_PAYMENT_LIMIT = 4;
 // Where the payment-terms / card-fee footnote starts. It wraps to at most
 // two lines, which lands it just above the offer box.
 const FOOTNOTE_TOP = 630;
@@ -844,8 +846,57 @@ router.get('/:id/pdf', async (req, res, next) => {
       { bold: true, color: isPaid ? '#16a34a' : BRAND_ORANGE },
     );
 
+    // How it was paid, in the empty column beside the totals — so the block
+    // costs no vertical room and cannot push the mockups off the page.
+    // Enough to match the line on a bank statement: card brand and last four,
+    // credit vs debit, wallet, the date it cleared, and the Stripe charge id
+    // to quote if it ever has to be traced.
+    let paymentsBottom = 0;
+    if (receipt.payments.length > 0) {
+      let payY = rowY + 22;            // level with the top of the totals
+      doc.fontSize(8).font('Helvetica-Bold').fillColor('#9ca3af')
+        .text(receipt.payments.length > 1 ? 'PAYMENTS' : 'PAYMENT', 50, payY);
+      payY += 13;
 
-    let afterTotalsY = totalsY + 30;
+      for (const p of receipt.payments.slice(0, PDF_PAYMENT_LIMIT)) {
+        const when = p.date
+          ? new Date(p.date).toLocaleString('en-US', {
+            month: 'short', day: 'numeric', year: 'numeric',
+            hour: 'numeric', minute: '2-digit',
+          })
+          : null;
+        doc.fontSize(9).font('Helvetica-Bold').fillColor(BRAND_DARK)
+          .text(`$${p.charged.toFixed(2)} · ${p.label}`, 50, payY, { width: 300 });
+        payY += 12;
+        const sub = [p.detail, when].filter(Boolean).join(' · ');
+        if (sub) {
+          doc.fontSize(8).font('Helvetica').fillColor('#6b7280').text(sub, 50, payY, { width: 300 });
+          payY += 10;
+        }
+        if (p.fee) {
+          doc.fontSize(8).font('Helvetica').fillColor('#6b7280')
+            .text(`Includes $${p.fee.toFixed(2)} card processing fee`, 50, payY, { width: 300 });
+          payY += 10;
+        }
+        if (p.reference) {
+          doc.fontSize(7).font('Helvetica').fillColor('#9ca3af')
+            .text(`Ref ${p.reference}`, 50, payY, { width: 300 });
+          payY += 10;
+        }
+        payY += 4;
+      }
+      if (receipt.payments.length > PDF_PAYMENT_LIMIT) {
+        doc.fontSize(8).font('Helvetica').fillColor('#9ca3af')
+          .text(`+ ${receipt.payments.length - PDF_PAYMENT_LIMIT} more payment(s)`, 50, payY, { width: 300 });
+        payY += 10;
+      }
+      paymentsBottom = payY;
+    }
+
+
+    // Notes and the mockup strip run full width, so they clear whichever
+    // column ran longer.
+    let afterTotalsY = Math.max(totalsY + 30, paymentsBottom + 10);
     if (inv.notes) {
       doc.fontSize(9).font('Helvetica-Bold').fillColor('#9ca3af').text('NOTES', 50, afterTotalsY);
       doc.fontSize(10).font('Helvetica').fillColor('#4b5563').text(String(inv.notes), 50, afterTotalsY + 14, { width: 512 });

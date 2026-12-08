@@ -83,6 +83,54 @@ test('an offline payment prints no fee and no gross-up', () => {
   assert.equal(line.label, 'Check');
 });
 
+test('a card payment carries the detail a bank statement shows', () => {
+  const [line] = buildPaymentLines(
+    [{ amount: 982.68, method: 'stripe', payment_intent_id: 'pi_9', date: '2026-12-06T19:41:00Z' }],
+    {
+      pi_9: {
+        amount: 1012.16, brand: 'visa', last4: '5076', funding: 'credit',
+        wallet: 'apple_pay', reference: 'ch_3ABC', receiptUrl: 'https://pay.stripe.com/r/x',
+      },
+    },
+  );
+  assert.equal(line.label, 'Visa ••••5076');
+  assert.equal(line.detail, 'Credit card · Apple Pay');
+  assert.equal(line.brand, 'visa');
+  assert.equal(line.last4, '5076');
+  assert.equal(line.reference, 'ch_3ABC');
+  assert.equal(line.receiptUrl, 'https://pay.stripe.com/r/x');
+  assert.equal(line.fee, 29.48);
+  assert.equal(line.charged, 1012.16);
+});
+
+test('a debit card says debit, and a wallet-free card says only card', () => {
+  const [debit] = buildPaymentLines(
+    [{ amount: 100, method: 'stripe', payment_intent_id: 'pi_d' }],
+    { pi_d: { amount: 103, brand: 'mastercard', last4: '4444', funding: 'debit' } },
+  );
+  assert.equal(debit.detail, 'Debit card');
+  assert.equal(debit.label, 'Mastercard ••••4444');
+
+  const [plain] = buildPaymentLines([{ amount: 100, method: 'stripe' }]);
+  assert.equal(plain.detail, 'Card');
+});
+
+test('offline payments name their own method and carry no reference', () => {
+  const [check] = buildPaymentLines([{ amount: 50, method: 'check' }]);
+  assert.equal(check.detail, 'Check');
+  assert.equal(check.reference, null);
+  const [cash] = buildPaymentLines([{ amount: 50, method: 'cash' }]);
+  assert.equal(cash.detail, 'Cash');
+});
+
+test('a payment with no date of ours falls back to when Stripe captured it', () => {
+  const [line] = buildPaymentLines(
+    [{ amount: 100, method: 'stripe', payment_intent_id: 'pi_t' }],
+    { pi_t: { amount: 103, authorized: '2026-12-06T19:41:00.000Z' } },
+  );
+  assert.equal(line.date, '2026-12-06T19:41:00.000Z');
+});
+
 test("Stripe's own gross wins, and names the card", () => {
   const lines = buildPaymentLines(
     [{ amount: 538.75, method: 'stripe', payment_intent_id: 'pi_1' }],
