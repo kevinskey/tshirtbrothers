@@ -16,7 +16,7 @@ import {
   type PricingTier, type SheetWidthIn
 } from '@/lib/gangsheet/constants';
 import { calculateDPI, getDPIStatus, getImageDimensions, DPI_COLORS } from '@/lib/gangsheet/dpiUtils';
-import { readImageDpiFromFile } from '@/lib/gangsheet/imageDpi';
+import { readImageDpiFromFile, readImageDpiFromUrl, stampPngDpi } from '@/lib/gangsheet/imageDpi';
 import { packDesigns, type PackItem } from '@/lib/gangsheet/binPacking';
 import { loadFabricImage } from '@tshirtbrothers/design-studio';
 
@@ -671,11 +671,19 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
       // the old heuristic: at least 6" so low-res graphics are still visible,
       // capped at 10" or the natural max if it's larger.
       const maxPrintableIn = sheetWidthIn - EDGE_PADDING_IN * 2;
+      // Designs that arrive as a URL (Design Lab library, a past quote, a DTF
+      // order, the art library) have no File to read, so fetch the stored
+      // object's header. Only when we're actually going to use it — a restored
+      // layout passes an explicit width and needs no lookup.
+      let effectiveDpi = sourceDpi ?? null;
+      if (!targetWidthInches && !effectiveDpi && /^https?:/i.test(imageUrl)) {
+        effectiveDpi = await readImageDpiFromUrl(imageUrl);
+      }
       let printW: number;
       if (targetWidthInches) {
         printW = targetWidthInches;
-      } else if (sourceDpi) {
-        printW = Math.min(dims.width / sourceDpi, maxPrintableIn);
+      } else if (effectiveDpi) {
+        printW = Math.min(dims.width / effectiveDpi, maxPrintableIn);
       } else {
         const maxWidth = pxToInches(dims.width);
         printW = Math.max(6, Math.min(maxWidth, 10));
@@ -2378,7 +2386,12 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
       const sourceDpi = await readImageDpiFromFile(file);
       const reader = new FileReader();
       reader.onload = async () => {
-        const dataUrl = await trimTransparentPadding(reader.result as string);
+        const trimmed = await trimTransparentPadding(reader.result as string);
+        // Re-stamp the authored DPI the canvas just dropped, so the copy that
+        // lands in the Design Lab library still knows its own print size when
+        // someone re-imports it months from now. Trimming removes empty pixels,
+        // which changes the physical size but not the resolution.
+        const dataUrl = sourceDpi ? stampPngDpi(trimmed, sourceDpi) : trimmed;
         // Upload to DO Spaces
         try {
           const uploadRes = await fetch('/api/quotes/upload-design', {
