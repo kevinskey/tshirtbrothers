@@ -135,6 +135,12 @@ const webstoreShopOpen = requireShopOpen({
   skip: (req) => String(req.body?.store_slug || '').toLowerCase() === 'live-hard-truth',
 });
 
+// Paying a NEW quote (deposit or pay in full) pauses while the shop is
+// closed: Kevin 2026-12-10. Balances on work already underway stay open.
+const quotePayShopOpen = requireShopOpen({
+  extra: 'Your quote is saved, and you can pay it as soon as we reopen.',
+});
+
 const router = Router();
 
 // Decide what an invoice reads after a charge clears, from money we can
@@ -547,7 +553,7 @@ export function quoteCheckoutBlock(quote, { kind } = { kind: 'deposit' }) {
 }
 
 // POST /create-checkout - Create Stripe Checkout session for deposit payment
-router.post('/create-checkout', async (req, res, next) => {
+router.post('/create-checkout', quotePayShopOpen, async (req, res, next) => {
   try {
     const { quoteId, token } = req.body;
 
@@ -644,7 +650,7 @@ router.post('/create-checkout', async (req, res, next) => {
 // balance later. Behaves like the deposit flow downstream: the webhook
 // marks the quote accepted AND sets deposit_amount = total + balance_paid_at,
 // so /admin and the customer's receipt show "Paid in full" immediately.
-router.post('/create-full-checkout', async (req, res, next) => {
+router.post('/create-full-checkout', quotePayShopOpen, async (req, res, next) => {
   try {
     const { quoteId, token } = req.body;
 
