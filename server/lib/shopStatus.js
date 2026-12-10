@@ -2,9 +2,10 @@
    One switch on the admin dashboard for holidays and days off. While it's
    on, every route that starts a NEW order or checkout refuses with the
    closed message (see requireShopOpen below), and the site shows a closed
-   banner. Things that stay open on purpose:
-     - paying an invoice, a quote deposit or a balance Kevin already sent
-       (that's money for work already agreed, not a new order)
+   banner. Paying a new quote (deposit or in full) or an embroidery quote
+   deposit is paused too (Kevin 2026-12-10). Things that stay open on
+   purpose:
+     - paying an invoice or a balance on work already underway
      - quote requests (customers are told we'll reply when we reopen)
      - orders already paid
    An optional reopen date turns the closure off by itself at midnight

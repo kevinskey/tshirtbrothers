@@ -6,6 +6,7 @@ import { authenticate, adminOnly } from '../middleware/auth.js';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import { priceEmbroidery, DIGITIZATION_FEE_CENTS, RUSH_LEVELS } from '../lib/embroideryPricing.js';
 import { parseEmbroideryWorksheet, reconcileStitchCount } from '../lib/embroideryWorksheet.js';
+import { getShopClosure } from '../lib/shopStatus.js';
 
 const router = Router();
 
@@ -508,6 +509,11 @@ router.get('/embroidery/requests/:id/accept', async (req, res, next) => {
     if (r.deposit_paid_at) return res.redirect(`${domain}/embroidery/thanks/${r.id}?t=${r.access_token}`);
     if (!r.quote_cents || !['quoted', 'paid'].includes(r.status)) {
       return res.status(409).send('This quote is not ready for payment — reply to your quote email and we will sort it out.');
+    }
+    // Closed shop: no quote deposits (Kevin 2026-12-10).
+    const closure = await getShopClosure();
+    if (closure.closed) {
+      return res.status(503).send(`${closure.message} Your quote is saved, and you can pay it as soon as we reopen.`);
     }
     // No deposit ON digitizing (Kevin 2026-10-06): digitizing is paid in
     // FULL up front — half a digitizing fee wouldn't cover the work that
