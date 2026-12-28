@@ -2473,12 +2473,23 @@ export async function updateQuoteAgentSettings(patch: Partial<QuoteAgentSettings
   });
 }
 
-/** "Check the mailbox now" rather than waiting for the daily run. */
-export async function runQuoteAgentNow() {
-  return authRequest<{ triaged: number; skipped: number; failed: number; disabled?: boolean; reason?: string }>(
-    '/admin/quote-agent/run',
-    { method: 'POST' },
-  );
+/**
+ * "Check the mailbox now" rather than waiting for the daily run.
+ * Pass a wide `lookbackDays` to sweep a backlog after a mailbox outage —
+ * the default window is deliberately short and would skip older mail.
+ */
+export async function runQuoteAgentNow(opts?: { lookbackDays?: number; limit?: number }) {
+  return authRequest<{
+    triaged: number; skipped: number; failed: number;
+    disabled?: boolean; reason?: string;
+    lookback_days?: number; examined?: number;
+    /** True when the per-run limit was hit — run it again, more mail remains. */
+    more_available?: boolean;
+  }>('/admin/quote-agent/run', {
+    method: 'POST',
+    body: JSON.stringify(opts ?? {}),
+    headers: { 'Content-Type': 'application/json' },
+  });
 }
 
 export async function updateQuoteAgentRequest(

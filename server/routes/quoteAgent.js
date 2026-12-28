@@ -105,9 +105,15 @@ router.put('/settings', async (req, res, next) => {
 });
 
 // POST /run — "check the mailbox now", rather than waiting for the cron.
-router.post('/run', async (_req, res, next) => {
+// body: { lookbackDays?, limit? } — both optional and bounded in the
+// service. The wide window is for sweeping a backlog after a mailbox
+// outage, when everything older than the normal window would be skipped.
+router.post('/run', async (req, res, next) => {
   try {
-    res.json(await runQuoteAgentTriage());
+    res.json(await runQuoteAgentTriage({
+      lookbackDays: req.body?.lookbackDays,
+      limit: req.body?.limit,
+    }));
   } catch (err) {
     next(err);
   }

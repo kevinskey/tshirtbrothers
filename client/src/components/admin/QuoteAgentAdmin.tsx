@@ -16,7 +16,7 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Loader2, RefreshCw, Send, X, AlertTriangle, TrendingDown, TrendingUp,
-  Mail, ChevronDown, ChevronRight, BarChart3,
+  Mail, ChevronDown, ChevronRight, BarChart3, History,
 } from 'lucide-react';
 import {
   fetchQuoteAgentRequests, fetchQuoteAgentSettings, updateQuoteAgentSettings,
@@ -371,7 +371,7 @@ export default function QuoteAgentAdmin() {
   });
   const settings = useQuery({ queryKey: ['quote-agent-settings'], queryFn: fetchQuoteAgentSettings });
   const runNow = useMutation({
-    mutationFn: runQuoteAgentNow,
+    mutationFn: (opts?: { lookbackDays?: number; limit?: number }) => runQuoteAgentNow(opts),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['quote-agent-requests'] }),
   });
   const saveSettings = useMutation({
@@ -391,11 +391,30 @@ export default function QuoteAgentAdmin() {
             Nothing is sent to a customer until you approve it here.
           </p>
         </div>
-        <button type="button" onClick={() => runNow.mutate()} disabled={runNow.isPending}
-          className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-gray-300 px-3 py-1.5 text-sm font-medium hover:bg-gray-50 disabled:opacity-40">
-          <RefreshCw className={`h-4 w-4 ${runNow.isPending ? 'animate-spin' : ''}`} aria-hidden />
-          Check mail now
-        </button>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => runNow.mutate(undefined)} disabled={runNow.isPending}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 px-3 py-1.5 text-sm font-medium hover:bg-gray-50 disabled:opacity-40">
+            <RefreshCw className={`h-4 w-4 ${runNow.isPending ? 'animate-spin' : ''}`} aria-hidden />
+            Check mail now
+          </button>
+          {/* After a mailbox outage the normal 4-day window would skip
+              everything older — these are real leads nobody has answered. */}
+          <button type="button"
+            onClick={() => {
+              if (!window.confirm(
+                'Sweep the last 90 days of mail for quote requests?\n\n'
+                + 'Use this after the mailbox has been down. It reads older mail and queues '
+                + 'anything that looks like a quote request.\n\nStill nothing is sent to anyone.',
+              )) return;
+              runNow.mutate({ lookbackDays: 90, limit: 200 });
+            }}
+            disabled={runNow.isPending}
+            title="Triage up to 90 days of mail — for catching up after an outage"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-40">
+            <History className="h-4 w-4" aria-hidden />
+            Catch up on backlog
+          </button>
+        </div>
       </div>
 
       {/* An empty queue because no mail is arriving looks identical to an
@@ -421,7 +440,14 @@ export default function QuoteAgentAdmin() {
         <p className="rounded bg-gray-100 p-2 text-xs text-gray-700">
           {runNow.data.disabled
             ? (runNow.data.reason || 'The agent is switched off in settings.')
-            : `${runNow.data.triaged} request(s) queued, ${runNow.data.skipped} message(s) weren't quote requests, ${runNow.data.failed} failed.`}
+            : `${runNow.data.triaged} request(s) queued, ${runNow.data.skipped} message(s) weren't quote requests, `
+              + `${runNow.data.failed} failed — read ${runNow.data.examined ?? 0} message(s) from the last `
+              + `${runNow.data.lookback_days ?? 4} day(s).`}
+          {runNow.data.more_available && (
+            <strong className="block text-amber-800">
+              That hit the per-run limit, so there is more untriaged mail — run it again.
+            </strong>
+          )}
         </p>
       )}
       {runNow.isError && <p className="text-xs text-red-600">{(runNow.error as Error).message}</p>}

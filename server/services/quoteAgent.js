@@ -520,7 +520,17 @@ async function insertRequest(mail, f) {
  * The daily run.
  * ------------------------------------------------------------------------- */
 
-export async function runQuoteAgentTriage() {
+/**
+ * @param {object} [opts]
+ * @param {number} [opts.lookbackDays] widen for a one-off backlog sweep.
+ * @param {number} [opts.limit]        raise alongside it; still bounded.
+ *
+ * The daily cron takes the defaults. The wide window exists for the case
+ * where the mailbox was down for a while and comes back with weeks of mail
+ * at once: the normal 4-day window would silently skip everything older,
+ * and those are real leads nobody has answered.
+ */
+export async function runQuoteAgentTriage(opts = {}) {
   const { rows: cfg } = await pool.query('SELECT * FROM quote_agent_settings WHERE id = 1');
   if (cfg[0] && cfg[0].enabled === false) {
     console.log('[quote-agent] disabled in settings — skipping');
@@ -536,8 +546,10 @@ export async function runQuoteAgentTriage() {
     return { triaged: 0, skipped: 0, failed: 0, disabled: true, reason: 'DEEPSEEK_API_KEY is not set on the server' };
   }
 
-  const candidates = await findCandidates();
-  if (!candidates.length) return { triaged: 0, skipped: 0, failed: 0 };
+  const lookbackDays = Math.max(1, Math.min(180, Number(opts.lookbackDays) || LOOKBACK_DAYS));
+  const limit = Math.max(1, Math.min(200, Number(opts.limit) || MAX_PER_RUN));
+  const candidates = await findCandidates({ lookbackDays, limit });
+  if (!candidates.length) return { triaged: 0, skipped: 0, failed: 0, lookback_days: lookbackDays };
 
   const tables = await loadPricingTables();
   const options = {
@@ -572,8 +584,19 @@ export async function runQuoteAgentTriage() {
       } catch { /* the log line above is enough */ }
     }
   }
-  console.log(`[quote-agent] triaged ${triaged} request(s), ${skipped} not quote requests, ${failed} failed`);
-  return { triaged, skipped, failed };
+  // Filling the limit means there is very likely MORE untriaged mail behind
+  // it. Saying so matters most on a backlog sweep, where "40 processed"
+  // silently reads as "the backlog is done" when it isn't — run it again
+  // until more_available comes back false.
+  const moreAvailable = candidates.length >= limit;
+  console.log(`[quote-agent] triaged ${triaged} request(s), ${skipped} not quote requests, ${failed} failed`
+    + ` (${lookbackDays}d window${moreAvailable ? '; hit the per-run limit, more mail remains' : ''})`);
+  return {
+    triaged, skipped, failed,
+    lookback_days: lookbackDays,
+    examined: candidates.length,
+    more_available: moreAvailable,
+  };
 }
 
 /* ---------------------------------------------------------------------------
