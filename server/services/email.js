@@ -2884,8 +2884,16 @@ export async function sendQuoteRequestAckToCustomer(quote) {
  * `digestTo` comes from the caller rather than being read here — nothing
  * else in this module touches the database and it shouldn't start.
  */
-export async function sendQuoteAgentDigest(requests, { market, digestTo } = {}) {
+export async function sendQuoteAgentDigest(requests, { market, digestTo, warning } = {}) {
   const to = [digestTo || ADMIN_EMAIL];
+  // A broken mailbox outranks everything else in this email: with no
+  // inbound sync, 'no new requests' means 'we cannot see them'.
+  const warningBlock = warning
+    ? `<div style="border-left:4px solid #dc2626;background:#fef2f2;padding:12px;margin:0 0 16px;">
+         <p style="margin:0;font-size:14px;font-weight:700;color:#991b1b;">Mail is not reaching the agent</p>
+         <p style="margin:6px 0 0;font-size:13px;color:#7f1d1d;">${theme.escapeHtml(warning)}</p>
+       </div>`
+    : '';
 
   const needsDoc = requests.filter((r) => r.status === 'pending');
   if (needsDoc.length === 0) {
@@ -2894,9 +2902,10 @@ export async function sendQuoteAgentDigest(requests, { market, digestTo } = {}) 
     return sendMail({
       from: FROM_EMAIL,
       to,
-      subject: 'Quote Agent — nothing new overnight',
+      subject: warning ? 'Quote Agent — MAIL SYNC PROBLEM' : 'Quote Agent — nothing new overnight',
       html: baseLayout('Quote Agent', `
-        <h2 style="margin:0 0 8px;font-size:20px;color:${BRAND_DARK};">No new quote requests</h2>
+        ${warningBlock}
+        <h2 style="margin:0 0 8px;font-size:20px;color:${BRAND_DARK};">${warning ? 'No requests seen — but the mailbox looks broken' : 'No new quote requests'}</h2>
         <p style="margin:0 0 20px;font-size:15px;color:#6b7280;">
           The mailbox was checked and nothing came in that looks like a quote request.
         </p>
@@ -2949,6 +2958,7 @@ export async function sendQuoteAgentDigest(requests, { market, digestTo } = {}) 
 
   const ready = needsDoc.filter((r) => r.fit_verdict === 'fits');
   const body = `
+    ${warningBlock}
     <h2 style="margin:0 0 8px;font-size:20px;color:${BRAND_DARK};">
       ${needsDoc.length} quote request${needsDoc.length === 1 ? '' : 's'} waiting on you
     </h2>

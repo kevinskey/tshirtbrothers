@@ -398,6 +398,25 @@ export default function QuoteAgentAdmin() {
         </button>
       </div>
 
+      {/* An empty queue because no mail is arriving looks identical to an
+          empty queue because it was a quiet night. Say which it is. */}
+      {list.data?.mailbox?.stale && (
+        <div className="rounded-lg border-l-4 border-red-600 bg-red-50 p-3">
+          <p className="flex items-center gap-1.5 text-sm font-bold text-red-900">
+            <AlertTriangle className="h-4 w-4" aria-hidden /> Mail is not reaching the agent
+          </p>
+          <p className="mt-1 text-xs text-red-800">
+            {list.data.mailbox.newest_inbound_at
+              ? `No inbound mail since ${new Date(list.data.mailbox.newest_inbound_at).toLocaleString('en-US')}`
+                + ` (${list.data.mailbox.stale_days} days ago).`
+              : 'No inbound mail has ever synced.'}
+            {' '}The agent can only see what the mailbox syncs, so quote requests are not reaching this
+            queue. Check <a href="/admin?section=mail" className="underline">Admin → Mail</a> — a rejected
+            Purelymail app password shows there as &ldquo;Command failed&rdquo;.
+          </p>
+        </div>
+      )}
+
       {runNow.data && (
         <p className="rounded bg-gray-100 p-2 text-xs text-gray-700">
           {runNow.data.disabled

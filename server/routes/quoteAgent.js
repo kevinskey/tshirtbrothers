@@ -38,9 +38,23 @@ router.get('/', async (req, res, next) => {
     const { rows: counts } = await pool.query(
       `SELECT status, COUNT(*)::int AS n FROM quote_agent_requests GROUP BY status`,
     );
+    // An empty queue has two very different causes — nothing came in, or
+    // nothing is REACHING us. The panel must be able to tell them apart,
+    // otherwise a dead IMAP sync reads as a quiet week.
+    const { rows: mail } = await pool.query(
+      `SELECT MAX(COALESCE(msg_date, created_at)) AS newest
+         FROM mail_messages WHERE NOT outgoing`,
+    );
+    const newest = mail[0]?.newest || null;
+    const staleHours = newest ? (Date.now() - new Date(newest).getTime()) / 3_600_000 : null;
     res.json({
       requests: rows,
       counts: Object.fromEntries(counts.map((c) => [c.status, c.n])),
+      mailbox: {
+        newest_inbound_at: newest,
+        stale: staleHours == null || staleHours > 48,
+        stale_days: staleHours == null ? null : Math.floor(staleHours / 24),
+      },
     });
   } catch (err) {
     next(err);

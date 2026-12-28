@@ -2446,10 +2446,19 @@ export interface CompetitorBenchmarkRow {
   captured_at: string;
 }
 
+export interface QuoteAgentMailboxHealth {
+  newest_inbound_at: string | null;
+  /** True when no inbound mail has landed in 48h — almost always a broken sync. */
+  stale: boolean;
+  stale_days: number | null;
+}
+
 export async function fetchQuoteAgentRequests(status = 'pending') {
-  return authRequest<{ requests: QuoteAgentRequest[]; counts: Record<string, number> }>(
-    `/admin/quote-agent?status=${encodeURIComponent(status)}`,
-  );
+  return authRequest<{
+    requests: QuoteAgentRequest[];
+    counts: Record<string, number>;
+    mailbox: QuoteAgentMailboxHealth;
+  }>(`/admin/quote-agent?status=${encodeURIComponent(status)}`);
 }
 
 export async function fetchQuoteAgentSettings() {

@@ -600,6 +600,41 @@ async function marketNote() {
   return parts.join(' ');
 }
 
+/**
+ * Is the mailbox actually delivering?
+ *
+ * WHY THIS EXISTS: on the day this shipped, IMAP auth had been failing for
+ * 25 days (Purelymail rejecting a stale app password) and mail_messages had
+ * stopped growing. An agent whose input is dead reports "nothing new
+ * overnight" every morning, which reads as "no leads came in" rather than
+ * "we are not receiving mail" — the most expensive possible way to fail.
+ * So a quiet mailbox is treated as suspicious and SAID, not assumed empty.
+ */
+async function mailboxHealth() {
+  try {
+    const { rows } = await pool.query(
+      `SELECT MAX(COALESCE(msg_date, created_at)) AS newest
+         FROM mail_messages WHERE NOT outgoing`,
+    );
+    const newest = rows[0]?.newest ? new Date(rows[0].newest) : null;
+    if (!newest) return { ok: false, warning: 'No inbound mail has EVER been synced — check the mailbox connection in Admin → Mail.' };
+    const hours = (Date.now() - newest.getTime()) / 3_600_000;
+    // Two days of total silence on a shop mailbox is a broken sync, not a
+    // quiet week: this address gets spam if nothing else.
+    if (hours > 48) {
+      return {
+        ok: false,
+        warning: `No inbound mail since ${newest.toLocaleString('en-US')} (${Math.floor(hours / 24)} days). `
+          + 'The mailbox sync is probably broken, so the agent cannot see new quote requests — '
+          + 'check Admin → Mail; a rejected Purelymail app password shows there as "Command failed".',
+      };
+    }
+    return { ok: true, newest };
+  } catch {
+    return { ok: true }; // never let a health check block the digest
+  }
+}
+
 export async function runQuoteAgentDigest() {
   const { rows: cfg } = await pool.query('SELECT * FROM quote_agent_settings WHERE id = 1');
   if (cfg[0] && cfg[0].enabled === false) return { sent: false, disabled: true };
@@ -615,11 +650,13 @@ export async function runQuoteAgentDigest() {
       LIMIT 40`,
   );
 
+  const health = await mailboxHealth();
   await sendQuoteAgentDigest(pending, {
     market: await marketNote(),
     digestTo: cfg[0]?.digest_to || null,
+    warning: health.ok ? null : health.warning,
   });
-  return { sent: true, pending: pending.length };
+  return { sent: true, pending: pending.length, mailbox_ok: health.ok };
 }
 
 /** Triage, then tell Doc. What the daily cron actually runs. */
