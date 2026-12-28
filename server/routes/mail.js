@@ -2,12 +2,44 @@ import { Router } from 'express';
 import pool from '../db.js';
 import { authenticate, adminOnly } from '../middleware/auth.js';
 import { mailStatus, syncMail, sendMail } from '../services/mailbox.js';
+import { handleInboundWebhook, inboundConfigured } from '../services/resendInbound.js';
+
+/**
+ * Resend inbound webhook. PUBLIC — Resend has no JWT — so it is
+ * authenticated by HMAC signature instead, and mounted on its own router
+ * because everything below this line is admin-only.
+ *
+ * Must be registered BEFORE the global express.json(): the signature is
+ * over the raw bytes, and a parsed-then-restringified body will not match.
+ */
+export const inboundRouter = Router();
+inboundRouter.post('/', async (req, res) => {
+  try {
+    const result = await handleInboundWebhook(req.body, req.headers);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    // 500 rather than next(err): Resend retries on 5xx, and dropping an
+    // inbound customer email because of a transient fault is the one
+    // outcome worth retrying for.
+    console.error('[resend-inbound] handler error:', err.message);
+    res.status(500).json({ error: 'Inbound handler failed' });
+  }
+});
 
 const router = Router();
 router.use(authenticate, adminOnly);
 
 // GET /status — is the mailbox configured, when did it last sync
-router.get('/status', (req, res) => res.json(mailStatus()));
+// Also reports the Resend inbound webhook, which is a SECOND source for the
+// same table: when IMAP is down but inbound is live, mail is still arriving
+// and the IMAP error alone would overstate the problem.
+router.get('/status', (req, res) => res.json({
+  ...mailStatus(),
+  inbound_webhook: {
+    configured: inboundConfigured(),
+    path: '/api/mail/inbound/resend',
+  },
+}));
 
 // POST /sync — manual "check mail now"
 router.post('/sync', async (req, res, next) => {

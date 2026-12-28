@@ -61,7 +61,7 @@ import rhinestoneRouter from './routes/rhinestone.js';
 import lhtRouter from './routes/lht.js';
 import shelfStockRouter from './routes/shelfStock.js';
 import { seedApcDemoCatalog } from './services/apcCatalog.js';
-import mailRouter from './routes/mail.js';
+import mailRouter, { inboundRouter as mailInboundRouter } from './routes/mail.js';
 import quoteAgentRouter from './routes/quoteAgent.js';
 import smsRouter, { publicRouter as smsInboundRouter } from './routes/sms.js';
 import orderDetailRouter from './routes/orderDetail.js';
@@ -94,6 +94,11 @@ app.use(cors());
 
 // Stripe webhook needs raw body - must come before json parser
 app.use('/api/payments/webhook', express.raw({ type: 'application/json' }));
+
+// Same for the Resend inbound-email webhook: its Svix signature is computed
+// over the raw bytes, so parsing and re-stringifying the JSON would break
+// verification and reject every delivery.
+app.use('/api/mail/inbound/resend', express.raw({ type: '*/*', limit: '5mb' }), mailInboundRouter);
 
 /**
  * Mockup saves are far bigger than any other request and must be parsed
