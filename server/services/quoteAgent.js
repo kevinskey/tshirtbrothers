@@ -84,9 +84,13 @@ export async function findCandidates({ lookbackDays = LOOKBACK_DAYS, limit = MAX
         AND NOT m.deleted
         AND m.folder <> 'Drafts'
         AND m.from_addr IS NOT NULL
-        AND COALESCE(m.msg_date, m.created_at) > NOW() - make_interval(days => $1)
+        -- Windowed on created_at (when we synced it), not msg_date (which
+        -- the sender sets). A spam message in this mailbox is dated 2063:
+        -- on msg_date it sits inside every lookback window forever, while a
+        -- real email with a skewed clock could fall outside all of them.
+        AND m.created_at > NOW() - make_interval(days => $1)
         AND r.id IS NULL
-      ORDER BY COALESCE(m.msg_date, m.created_at) DESC
+      ORDER BY m.created_at DESC
       LIMIT $2`,
     [lookbackDays, limit],
   );
@@ -612,9 +616,10 @@ async function marketNote() {
  */
 async function mailboxHealth() {
   try {
+    // created_at, not msg_date — the Date header is the sender's to set, and
+    // one spam message dated 2063 is enough to make a dead sync look alive.
     const { rows } = await pool.query(
-      `SELECT MAX(COALESCE(msg_date, created_at)) AS newest
-         FROM mail_messages WHERE NOT outgoing`,
+      `SELECT MAX(created_at) AS newest FROM mail_messages WHERE NOT outgoing`,
     );
     const newest = rows[0]?.newest ? new Date(rows[0].newest) : null;
     if (!newest) return { ok: false, warning: 'No inbound mail has EVER been synced — check the mailbox connection in Admin → Mail.' };

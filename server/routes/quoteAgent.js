@@ -41,9 +41,13 @@ router.get('/', async (req, res, next) => {
     // An empty queue has two very different causes — nothing came in, or
     // nothing is REACHING us. The panel must be able to tell them apart,
     // otherwise a dead IMAP sync reads as a quiet week.
+    //
+    // Measured on created_at (when WE synced the row), never msg_date: the
+    // Date header belongs to the sender. A spam message in this mailbox is
+    // dated 2063, and MAX(msg_date) over it reported the sync as healthy
+    // with "-13203 days stale" while it had in fact been dead for 25 days.
     const { rows: mail } = await pool.query(
-      `SELECT MAX(COALESCE(msg_date, created_at)) AS newest
-         FROM mail_messages WHERE NOT outgoing`,
+      `SELECT MAX(created_at) AS newest FROM mail_messages WHERE NOT outgoing`,
     );
     const newest = mail[0]?.newest || null;
     const staleHours = newest ? (Date.now() - new Date(newest).getTime()) / 3_600_000 : null;
