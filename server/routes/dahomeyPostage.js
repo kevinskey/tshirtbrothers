@@ -18,7 +18,7 @@ export function acceptSigned(raw,signature,key,now=Date.now()){
  }catch{return null}
 }
 
-export function createPostageRoute(db,{publicKey=productionKey,service=new Postage(db)}={}){
+export function createPostageRoute(db,{publicKey=productionKey,getShippingClient,service=new Postage(db,{getShippingClient})}={}){
  const key=createPublicKey({key:Buffer.from(publicKey,'base64'),format:'der',type:'spki'});
  let ready;
  function initialize(){

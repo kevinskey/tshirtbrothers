@@ -20,7 +20,7 @@ import adminUploadsRouter from './routes/adminUploads.js';
 import designRouter from './routes/design.js';
 import designsRouter from './routes/designs.js';
 import paymentsRouter from './routes/payments.js';
-import shippingRouter from './routes/shipping.js';
+import shippingRouter, { getClient as getShippingClient } from './routes/shipping.js';
 import {createPostageRoute} from './routes/dahomeyPostage.js';
 import invoicesRouter from './routes/invoices.js';
 import blogRouter from './routes/blog.js';
@@ -94,7 +94,7 @@ app.set('trust proxy', 2);
 app.use(cors());
 
 // Dedicated machine-to-machine route. Verify the signed bytes before parsing.
-const dahomeyPostage = createPostageRoute(pool);
+const dahomeyPostage = createPostageRoute(pool, { getShippingClient });
 app.post('/api/dahomey/postage/v1', express.raw({ type: 'application/json', limit: '8kb', inflate: false }), dahomeyPostage.handle);
 
 // Stripe webhook needs raw body - must come before json parser
