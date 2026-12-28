@@ -1,16 +1,13 @@
 // Unified *@tshirtbrothers.com mailbox: IMAP sync from Purelymail into
 // mail_messages, and SMTP sending as any alias on the domain.
 //
-// Credentials come from MAIL_IMAP_PASS (a Purelymail app password) plus
-// MAIL_IMAP_LOGIN — the Purelymail ACCOUNT user to authenticate as, e.g.
-// kevinskey@purelymail.com. MAIL_IMAP_USER is a different thing: the
-// @tshirtbrothers.com address we treat as our own identity (see auth()
-// below for why conflating the two broke the sync for ~24 days). When
-// MAIL_IMAP_LOGIN is unset it falls back to MAIL_IMAP_USER, which is the
-// old behaviour. If user/pass aren't set, everything here no-ops so the
-// rest of the app is unaffected. Transactional email (receipts, quote
-// notifications) still goes through Resend in services/email.js — this
-// module is only the admin-facing mailbox.
+// Credentials come from MAIL_IMAP_USER / MAIL_IMAP_PASS (a Purelymail app
+// password); MAIL_IMAP_LOGIN can override the login when it differs from
+// the identity, but read the warning on auth() before touching it. If
+// user/pass aren't set, everything here no-ops so the rest of the app is
+// unaffected. Transactional email (receipts, quote notifications) still
+// goes through Resend in services/email.js — this module is only the
+// admin-facing mailbox.
 
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
@@ -44,14 +41,21 @@ export function mailStatus() {
 // From on an outgoing message, which MUST be on our domain or sendMail
 // rejects it.
 //
-// Found 2026-12-28: IMAP auth had been failing for ~24 days with
-// "Invalid credentials" because MAIL_IMAP_USER was being used as the login.
-// The stored password was fine. Setting MAIL_IMAP_LOGIN fixes the auth
-// without dragging the account address into the identity logic — flipping
-// MAIL_IMAP_USER instead would have made isArchiveCopy() true for EVERY
-// message from our own domain (since an @purelymail.com address never
-// appears in their To/Cc), filing admin notifications under Sent and
-// hiding them from the inbox.
+// DO NOT point MAIL_IMAP_LOGIN at the Purelymail ACCOUNT user
+// (kevinskey@purelymail.com) to "fix" an auth failure. Tried 2026-12-28:
+// it authenticates happily — and lands in a DIFFERENT, near-empty mailbox
+// (exists: 2, uidNext: 3) while the real catch-all mail lives in the
+// kevin@tshirtbrothers.com mailbox, which by then held 1,932 rows up to
+// UID 3050. The sync reported success and "0 new" because syncFolder only
+// fetches UID > max(stored), and 3 is nowhere near 3050. That is pure
+// luck: a wrong mailbox with HIGHER uids would have interleaved two
+// mailboxes' messages into mail_messages with no error anywhere, and
+// lastError going null would have hidden the real outage.
+//
+// An "Invalid credentials" failure here means the app password for
+// MAIL_IMAP_USER needs rotating in Purelymail. There is no username-side
+// fix. This hook stays only for a genuine future case where the login and
+// the identity really do differ.
 function auth() {
   return {
     user: process.env.MAIL_IMAP_LOGIN || process.env.MAIL_IMAP_USER,
