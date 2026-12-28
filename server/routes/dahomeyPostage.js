@@ -26,16 +26,17 @@ export function createPostageRoute(db,{publicKey=productionKey,service=new Posta
  }
  async function tick(){
   if(!service.enabled)return;
-  try{await initialize();await service.tick()}catch{console.warn('DaHomey postage worker deferred')}
+  try{await initialize();if((await health()).ok)await service.tick()}catch{console.warn('DaHomey postage worker deferred')}
  }
  let probe,until=0;
  async function health(){
-  if(!service.enabled)return {ok:false,mode:'off'};
+  if(!service.enabled)return {ok:false,mode:'off',reason:service.reason};
   if(!probe||Date.now()>until){
    until=Date.now()+300000;
    probe=service.checkProviders().catch(()=>false);
   }
-  return {ok:await probe,mode:service.live?'live':'test'};
+  const ok=await probe;
+  return {ok,mode:ok?(service.live?'live':'test'):'off',reason:service.reason};
  }
  async function handle(req,res){
   res.set('Cache-Control','private, no-store');
