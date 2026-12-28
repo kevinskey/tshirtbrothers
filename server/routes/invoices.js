@@ -1399,99 +1399,89 @@ router.put('/:id', async (req, res, next) => {
 // What gets charged — deposit vs. balance vs. full — is decided at that
 // point by computeAmountOwed, so re-sending an invoice after a partial
 // payment naturally asks for the remainder.
-router.post('/:id/send', async (req, res, next) => {
-  try {
-    const { id } = req.params;
-    const { rows } = await pool.query(
-      `SELECT i.*, m.preview_image_url AS mockup_preview_url,
-              COALESCE(m.preview_image_url_back, m.back_preview_image_url) AS mockup_preview_url_back,
-              m.preview_image_url_sleeve AS mockup_preview_url_sleeve,
-              m.preview_image_url_sleeve_left AS mockup_preview_url_sleeve_left
-         FROM invoices i
-         LEFT JOIN mockups m ON m.id = i.mockup_id
-        WHERE i.id = $1`,
-      [id],
-    );
-    if (rows.length === 0) return res.status(404).json({ error: 'Invoice not found' });
+/**
+ * Email an invoice/quote to its customer. Extracted from POST /:id/send so
+ * the Quote Agent's approve action goes out through exactly this path
+ * rather than a second copy of it — the Resend-reports-failures-in-the-body
+ * handling below is the kind of thing that only gets fixed once.
+ *
+ * Returns { invoice } on success, or { error, status } — never throws for an
+ * expected failure, so both callers answer the same way.
+ */
+export async function sendInvoiceEmail(id) {
+  const { rows } = await pool.query(
+    `SELECT i.*, m.preview_image_url AS mockup_preview_url,
+            COALESCE(m.preview_image_url_back, m.back_preview_image_url) AS mockup_preview_url_back,
+            m.preview_image_url_sleeve AS mockup_preview_url_sleeve,
+            m.preview_image_url_sleeve_left AS mockup_preview_url_sleeve_left
+       FROM invoices i
+       LEFT JOIN mockups m ON m.id = i.mockup_id
+      WHERE i.id = $1`,
+    [id],
+  );
+  if (rows.length === 0) return { error: 'Invoice not found', status: 404 };
 
-    const invoice = rows[0];
-    if (!invoice.customer_email) {
-      return res.status(400).json({ error: 'No email address on this invoice' });
-    }
+  const invoice = rows[0];
+  if (!invoice.customer_email) return { error: 'No email address on this invoice', status: 400 };
 
-    const owed = computeAmountOwed(invoice);
-    const { paymentType } = owed;
+  const owed = computeAmountOwed(invoice);
+  const { paymentType } = owed;
+  const isReceipt = owed.amount <= 0;
+  const paymentUrl = isReceipt ? null : `${DOMAIN}/invoice/view/${id}`;
 
-    // If nothing is owed, send a receipt (no Pay Now button).
-    const isReceipt = owed.amount <= 0;
-
-    // Link to the invoice page, NOT a Stripe session URL. Sessions expire 24h
-    // after creation, so a session minted here was dead by the time most
-    // customers got round to paying. The invoice page mints a fresh one on
-    // click, so this link stays good for the life of the invoice.
-    const paymentUrl = isReceipt ? null : `${DOMAIN}/invoice/view/${id}`;
-
-    const subject = isReceipt
-      ? `Receipt for Invoice ${invoice.invoice_number} from TShirt Brothers`
-      : paymentType === 'deposit'
+  const subject = isReceipt
+    ? `Receipt for Invoice ${invoice.invoice_number} from TShirt Brothers`
+    : paymentType === 'deposit'
       ? `Deposit due — Invoice ${invoice.invoice_number} from TShirt Brothers`
       : paymentType === 'balance'
-      ? `Balance due — Invoice ${invoice.invoice_number} from TShirt Brothers`
-      : `Invoice ${invoice.invoice_number} from TShirt Brothers`;
+        ? `Balance due — Invoice ${invoice.invoice_number} from TShirt Brothers`
+        : `Invoice ${invoice.invoice_number} from TShirt Brothers`;
 
-    const html = await buildInvoiceEmailHtml(invoice, paymentUrl);
+  const html = await buildInvoiceEmailHtml(invoice, paymentUrl);
 
-    // Resend REPORTS send failures in the response rather than throwing them,
-    // so a bare `await` reads a rejected send as a successful one and the
-    // surrounding try/catch never fires. This route used to mark the invoice
-    // 'sent' and answer 200 on that path, so an unverified sending domain, a
-    // bad recipient, or a rate limit looked exactly like a delivered email
-    // while the customer got nothing.
-    //
-    // Config problems DO throw (getResend() with no RESEND_API_KEY), so both
-    // shapes are collected here and reported the same way.
-    let sendError = null;
-    try {
-      ({ error: sendError } = await getResend().emails.send({
-        from: FROM_EMAIL,
-        to: mailRecipients(invoice),
-        bcc: ARCHIVE_BCC ? [ARCHIVE_BCC] : undefined,
-        subject,
-        html,
-      }));
-    } catch (err) {
-      sendError = err;
-    }
+  let sendError = null;
+  try {
+    ({ error: sendError } = await getResend().emails.send({
+      from: FROM_EMAIL,
+      to: mailRecipients(invoice),
+      bcc: ARCHIVE_BCC ? [ARCHIVE_BCC] : undefined,
+      subject,
+      html,
+    }));
+  } catch (err) {
+    sendError = err;
+  }
 
-    if (sendError) {
-      console.error(
-        `[Invoice] Resend rejected invoice ${invoice.invoice_number} to ${invoice.customer_email}:`,
-        sendError,
-      );
-      // Said here rather than thrown, because the generic error middleware
-      // replaces err.message with "Internal server error" in production and
-      // the reason is the whole point.
-      return res.status(502).json({
-        error: `Could not email this invoice: ${sendError.message || 'the mail provider rejected it.'}`,
-      });
-    }
-
-    // Only now is the invoice genuinely sent.
-    // Don't downgrade a paid invoice back to 'sent'; just bump sent_at.
-    const updated = await pool.query(
-      isReceipt
-        ? `UPDATE invoices SET sent_at = NOW(), updated_at = NOW() WHERE id = $1 RETURNING *`
-        // Re-sending a balance request must not relabel a 'partial' invoice
-        // as merely 'sent' — the badge would then hide that money came in.
-        : `UPDATE invoices
-              SET status = CASE WHEN amount_paid > 0 AND amount_due > 0 THEN 'partial' ELSE 'sent' END,
-                  sent_at = NOW(), updated_at = NOW()
-            WHERE id = $1 RETURNING *`,
-      [id]
+  if (sendError) {
+    console.error(
+      `[Invoice] Resend rejected invoice ${invoice.invoice_number} to ${invoice.customer_email}:`,
+      sendError,
     );
+    return {
+      error: `Could not email this invoice: ${sendError.message || 'the mail provider rejected it.'}`,
+      status: 502,
+    };
+  }
 
-    console.log(`[Invoice] Sent invoice ${invoice.invoice_number} to ${invoice.customer_email}`);
-    res.json(updated.rows[0]);
+  const updated = await pool.query(
+    isReceipt
+      ? `UPDATE invoices SET sent_at = NOW(), updated_at = NOW() WHERE id = $1 RETURNING *`
+      : `UPDATE invoices
+            SET status = CASE WHEN amount_paid > 0 AND amount_due > 0 THEN 'partial' ELSE 'sent' END,
+                sent_at = NOW(), updated_at = NOW()
+          WHERE id = $1 RETURNING *`,
+    [id],
+  );
+
+  console.log(`[Invoice] Sent invoice ${invoice.invoice_number} to ${invoice.customer_email}`);
+  return { invoice: updated.rows[0] };
+}
+
+router.post('/:id/send', async (req, res, next) => {
+  try {
+    const result = await sendInvoiceEmail(req.params.id);
+    if (result.error) return res.status(result.status || 500).json({ error: result.error });
+    res.json(result.invoice);
   } catch (err) {
     next(err);
   }

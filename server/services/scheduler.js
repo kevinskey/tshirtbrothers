@@ -17,6 +17,8 @@ import { runPayoutJob } from './storePayoutJob.js';
 import { runNewsletterSchedules } from './newsletterBlast.js';
 import { refreshTracking } from './trackingRefresh.js';
 import { runJdsCatalogSync } from './jdsSync.js';
+import { runQuoteAgentDaily } from './quoteAgent.js';
+import { runCompetitorBenchmarkRun } from './competitorBenchmarks.js';
 import { fetchAllStylePrices } from './ssActivewear.js';
 import { getSpacesClient, SPACES_BUCKET } from './spaces.js';
 
@@ -288,6 +290,35 @@ export function startScheduler() {
   cron.schedule('30 6 * * *', () => {
     purgeAbandonedGangSheetCheckouts();
   });
+
+  // Quote Agent — triage the inbound mailbox, then send Doc the digest.
+  //
+  // Checked hourly rather than pinned to one cron expression because the
+  // digest hour is a SETTING (quote_agent_settings.digest_hour_utc, default
+  // 12:00 UTC = 7am Atlanta): a fixed cron string can't read the database at
+  // schedule time, and the alternative — restarting the process to change
+  // what time the email arrives — isn't a setting at all.
+  cron.schedule('10 * * * *', async () => {
+    try {
+      const { rows } = await pool.query(
+        'SELECT enabled, digest_hour_utc FROM quote_agent_settings WHERE id = 1',
+      );
+      const cfg = rows[0];
+      if (!cfg || cfg.enabled === false) return;
+      if (new Date().getUTCHours() !== Number(cfg.digest_hour_utc)) return;
+      const r = await runQuoteAgentDaily();
+      console.log('[scheduler] quote agent daily:', JSON.stringify(r));
+    } catch (err) {
+      console.error('[scheduler] quote agent daily failed:', err.message);
+    }
+  });
+
+  // Competitor basket, Mondays at 09:00 UTC. Weekly on purpose — see the
+  // header of competitorBenchmarks.js for why this isn't per-quote.
+  cron.schedule('0 9 * * 1', () => {
+    runCompetitorBenchmarkRun()
+      .catch((err) => console.error('[scheduler] competitor benchmark run failed:', err.message));
+  });
   // Daily at 06:45 UTC, offset from the other daily jobs. Also run once
   // shortly after boot so a redeploy doesn't delay overdue archiving a day.
   cron.schedule('45 6 * * *', () => {
@@ -325,5 +356,5 @@ export function startScheduler() {
     refreshTracking({ staleOnly: true, limit: 60 })
       .catch((err) => console.error('[scheduler] boot tracking refresh failed:', err.message));
   }, 45_000);
-  console.log('[scheduler] started (abandoned-quote follow-up hourly @ :05, franchise payouts daily @ 06:00 UTC, abandoned gang-sheet checkout purge daily @ 06:30 UTC, non-responsive quote archive daily @ 06:45 UTC, newsletter schedules every 5 min, S&S PO refresh @ 07:15/15:15 UTC, parcel tracking every 20 min)');
+  console.log('[scheduler] started (abandoned-quote follow-up hourly @ :05, franchise payouts daily @ 06:00 UTC, abandoned gang-sheet checkout purge daily @ 06:30 UTC, non-responsive quote archive daily @ 06:45 UTC, newsletter schedules every 5 min, S&S PO refresh @ 07:15/15:15 UTC, parcel tracking every 20 min, quote agent hourly @ :10 firing on its configured digest hour, competitor benchmarks Mondays @ 09:00 UTC)');
 }

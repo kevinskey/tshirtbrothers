@@ -62,6 +62,7 @@ import lhtRouter from './routes/lht.js';
 import shelfStockRouter from './routes/shelfStock.js';
 import { seedApcDemoCatalog } from './services/apcCatalog.js';
 import mailRouter from './routes/mail.js';
+import quoteAgentRouter from './routes/quoteAgent.js';
 import smsRouter, { publicRouter as smsInboundRouter } from './routes/sms.js';
 import orderDetailRouter from './routes/orderDetail.js';
 import pushRouter from './routes/push.js';
@@ -169,6 +170,7 @@ app.use('/api/rhinestone', rhinestoneRouter); // Bling: StoneCut publish + prici
 app.use('/api/lht', lhtRouter); // Live Hard Truth sister-brand (leads + Truth Session)
 app.use('/api/shelf-stock', shelfStockRouter); // What's physically on the shelf in Fairburn
 app.use('/api/mail', mailRouter);
+app.use('/api/admin/quote-agent', quoteAgentRouter); // daily inbound-quote triage queue
 app.use('/api/sms', smsInboundRouter); // Twilio webhook (signature-checked, no JWT)
 app.use('/api/sms', smsRouter);        // admin thread / inbox / send
 app.use('/api/admin/order-detail', orderDetailRouter);

@@ -2326,3 +2326,194 @@ export async function downloadGiftSignupsCsv() {
   if (!res.ok) throw new Error('Could not export the gift list');
   return res.blob();
 }
+
+/* ── Quote Agent ──────────────────────────────────────────────────────────
+ * Daily triage of inbound quote-request email. Everything here is admin-only
+ * and read/decide: the agent never emails a customer, so `approveQuoteAgentRequest`
+ * is the only call in this group that reaches one.
+ */
+
+export interface QuoteAgentLine {
+  description: string;
+  priced: boolean;
+  reason?: string;
+  quantity?: number;
+  garment?: string;
+  quality_tier?: string;
+  method?: string;
+  num_locations?: number;
+  colors_per_location?: number;
+  per_shirt?: number;
+  total?: number;
+  turnaround_days?: number;
+}
+
+export interface QuoteAgentComparisonEntry {
+  competitor: string;
+  garment: string;
+  note?: string | null;
+  their_unit: number;
+  their_quantity: number;
+  delta_unit: number;
+  delta_pct: number;
+  same_quantity: boolean;
+  source: string;
+  source_url?: string | null;
+  captured_at: string;
+  stale: boolean;
+  age_days: number;
+}
+
+export interface QuoteAgentComparison {
+  available: boolean;
+  reason?: string;
+  method?: string;
+  quantity?: number;
+  tsb_unit?: number;
+  entries?: QuoteAgentComparisonEntry[];
+  cheaper_than?: number;
+  of_total?: number;
+  verdict?: 'under_all' | 'over_all' | 'mixed';
+  best_competitor_unit?: number;
+  gap_to_cheapest?: number;
+  any_stale?: boolean;
+  survey_due?: string[];
+}
+
+export interface QuoteAgentRequest {
+  id: number;
+  mail_id: number | null;
+  customer_name: string | null;
+  customer_email: string;
+  customer_phone: string | null;
+  subject: string | null;
+  status: 'pending' | 'approved' | 'declined' | 'skipped';
+  fit_verdict: 'fits' | 'review' | 'out_of_scope' | null;
+  fit_reason: string | null;
+  category: string | null;
+  parsed: {
+    customer_name?: string | null;
+    organization?: string | null;
+    category?: string;
+    needed_by?: string | null;
+    event?: string | null;
+    items?: Array<{ quantity: number | null; description: string }>;
+    open_questions?: string[];
+  };
+  draft_quote: {
+    lines?: QuoteAgentLine[];
+    assumptions?: string[];
+    all_priced?: boolean;
+    any_priced?: boolean;
+    total?: number;
+    quantity?: number;
+    per_shirt?: number;
+    turnaround_days?: number | null;
+  };
+  open_questions: string[];
+  competitor: QuoteAgentComparison;
+  invoice_id: number | null;
+  draft_reply: string | null;
+  include_comparison: boolean;
+  error: string | null;
+  triaged_at: string;
+  decided_at: string | null;
+  sent_at: string | null;
+  body_text?: string | null;
+  snippet?: string | null;
+  msg_date?: string | null;
+}
+
+export interface QuoteAgentSettings {
+  enabled: boolean;
+  auto_send_enabled: boolean;
+  auto_send_max_total: string | number;
+  auto_acknowledge: boolean;
+  digest_hour_utc: number;
+  digest_to: string | null;
+  comparison_in_customer_email: boolean;
+}
+
+export interface CompetitorBenchmarkRow {
+  competitor: string;
+  spec_key: string;
+  method: string;
+  garment: string;
+  quantity: number;
+  unit_price: string | number;
+  source: string;
+  source_url: string | null;
+  captured_at: string;
+}
+
+export async function fetchQuoteAgentRequests(status = 'pending') {
+  return authRequest<{ requests: QuoteAgentRequest[]; counts: Record<string, number> }>(
+    `/admin/quote-agent?status=${encodeURIComponent(status)}`,
+  );
+}
+
+export async function fetchQuoteAgentSettings() {
+  return authRequest<QuoteAgentSettings>('/admin/quote-agent/settings');
+}
+
+export async function updateQuoteAgentSettings(patch: Partial<QuoteAgentSettings>) {
+  return authRequest<QuoteAgentSettings>('/admin/quote-agent/settings', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+/** "Check the mailbox now" rather than waiting for the daily run. */
+export async function runQuoteAgentNow() {
+  return authRequest<{ triaged: number; skipped: number; failed: number; disabled?: boolean; reason?: string }>(
+    '/admin/quote-agent/run',
+    { method: 'POST' },
+  );
+}
+
+export async function updateQuoteAgentRequest(
+  id: number,
+  patch: { draft_reply?: string; include_comparison?: boolean; customer_name?: string; customer_phone?: string },
+) {
+  return authRequest<QuoteAgentRequest>(`/admin/quote-agent/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+/**
+ * Approve: creates the invoice and (unless send:false) emails the branded
+ * quote to the customer. This is the ONE call here that a customer sees.
+ */
+export async function approveQuoteAgentRequest(id: number, opts?: { send?: boolean }) {
+  return authRequest<{ invoice_id: number; invoice_number: string; sent: boolean; to?: string; error?: string }>(
+    `/admin/quote-agent/${id}/approve`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ send: opts?.send !== false }),
+      headers: { 'Content-Type': 'application/json' },
+    },
+  );
+}
+
+/** Filing only — the customer is not emailed. */
+export async function declineQuoteAgentRequest(id: number) {
+  return authRequest<{ id: number; status: string }>(`/admin/quote-agent/${id}/decline`, {
+    method: 'POST',
+  });
+}
+
+export async function fetchCompetitorBenchmarks() {
+  return authRequest<{ rows: CompetitorBenchmarkRow[]; live_collection_enabled: boolean }>(
+    '/admin/quote-agent/benchmarks',
+  );
+}
+
+export async function runCompetitorBenchmarks() {
+  return authRequest<{ captured: number; failed: number; skipped: number }>(
+    '/admin/quote-agent/benchmarks/run',
+    { method: 'POST' },
+  );
+}

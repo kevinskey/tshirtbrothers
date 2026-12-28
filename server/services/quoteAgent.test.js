@@ -1,0 +1,238 @@
+// Run: node --test server/services/quoteAgent.test.js
+//
+// The agent reads email with a model, so the only safe assumption is that
+// the model's output is wrong in some way. These tests pin the guardrails
+// that stand between a bad reading and a number going out:
+//
+//   - normalizeParsed must drop names the engine doesn't know (an unknown
+//     garment makes computeQuote throw, which would read to Doc as "we
+//     can't price this" when the real cause is a hallucinated style name)
+//   - assessFit must never DECLINE on an ambiguous read — only 'review'
+//   - priceRequest must record every assumption it priced on, because a
+//     guessed ink-colour count moves a screen-print total a long way
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  isIgnoredSender, normalizeParsed, assessFit, priceRequest, buildDraftReply,
+} from './quoteAgent.js';
+
+const OPTIONS = {
+  garments: ['T-shirt', 'Hoodie'],
+  tiers: ['Standard', 'Premium', 'Ultra'],
+  methods: ['Screen Print', 'DTF', 'DTG', 'Embroidery'],
+};
+
+// Mirrors the real table shape (node-postgres hands NUMERIC back as strings,
+// which is exactly the trap computeQuote coerces around).
+const TABLES = {
+  garments: [
+    { name: 'T-shirt', quality_tier: 'Standard', base_cost: '2.95', qty_breaks: null, active: true },
+    { name: 'T-shirt', quality_tier: 'Premium', base_cost: '4.03', qty_breaks: null, active: true },
+    { name: 'Hoodie', quality_tier: 'Standard', base_cost: '14.00', qty_breaks: null, active: true },
+  ],
+  printMethods: [
+    { name: 'Screen Print', base_per_piece_cost: '1.50', setup_fee_per_color: '20', charges_per_color: true, qty_breaks: null, active: true },
+    { name: 'DTF', base_per_piece_cost: '2.75', setup_fee_per_color: '0', charges_per_color: false, qty_breaks: null, active: true },
+    { name: 'Embroidery', base_per_piece_cost: '5.00', setup_fee_per_color: '25', charges_per_color: false, qty_breaks: null, active: true },
+  ],
+  quantityTiers: [
+    { min_qty: 1, max_qty: 10, discount_pct: '0', sort_order: 1 },
+    { min_qty: 11, max_qty: 100, discount_pct: '0.10', sort_order: 2 },
+    { min_qty: 101, max_qty: null, discount_pct: '0.20', sort_order: 3 },
+  ],
+  settings: {
+    markup_multiplier: '2', rush_surcharge_pct: '0.05', standard_turnaround: 10,
+    rush_turnaround: 5, same_day_rush_pct: '0.75', size_upcharges: { '2XL': 2, '3XL': 4 },
+  },
+};
+
+// ── sender filtering ──────────────────────────────────────────────────────
+
+test('our own aliases and robots are never customers', () => {
+  assert.equal(isIgnoredSender('orders@tshirtbrothers.com'), true);
+  assert.equal(isIgnoredSender('no-reply@someapp.com'), true);
+  assert.equal(isIgnoredSender('noreply@someapp.com'), true);
+  assert.equal(isIgnoredSender('receipts@stripe.com'), true);
+  assert.equal(isIgnoredSender('bounces@mail.example.com'), true);
+  assert.equal(isIgnoredSender(''), true);
+  assert.equal(isIgnoredSender(null), true);
+});
+
+test('a real customer passes the filter', () => {
+  assert.equal(isIgnoredSender('coach.wilson@gmail.com'), false);
+  // Not a substring match: this is a customer, not us.
+  assert.equal(isIgnoredSender('kevin@tshirtbrothers.com.customer.org'), false);
+});
+
+// ── normalisation ─────────────────────────────────────────────────────────
+
+test('a garment the engine does not stock is dropped, not passed through', () => {
+  const p = normalizeParsed({
+    is_quote_request: true,
+    items: [{ quantity: 50, description: 'tees', garment: 'Bella Canvas 3001', quality_tier: 'Deluxe', method: 'Vinyl' }],
+  }, OPTIONS);
+  assert.equal(p.items[0].garment, null);
+  assert.equal(p.items[0].quality_tier, null);
+  assert.equal(p.items[0].method, null);
+});
+
+test('absurd quantities and colour counts are rejected, not clamped into plausibility', () => {
+  const p = normalizeParsed({
+    is_quote_request: true,
+    items: [{ quantity: 9_999_999, description: 'x', colors_per_location: 99, num_locations: 0 }],
+  }, OPTIONS);
+  assert.equal(p.items[0].quantity, null);
+  assert.equal(p.items[0].colors_per_location, null);
+  assert.equal(p.items[0].num_locations, null);
+});
+
+test('a made-up category falls back to unknown', () => {
+  const p = normalizeParsed({ is_quote_request: true, category: 'sublimation_mugs', items: [] }, OPTIONS);
+  assert.equal(p.category, 'unknown');
+});
+
+test('a free-text deadline is not accepted as a date', () => {
+  assert.equal(normalizeParsed({ needed_by: 'next Friday' }, OPTIONS).needed_by, null);
+  assert.equal(normalizeParsed({ needed_by: '2027-02-14' }, OPTIONS).needed_by, '2027-02-14');
+});
+
+test('is_quote_request must be explicitly true', () => {
+  assert.equal(normalizeParsed({ is_quote_request: 'yes' }, OPTIONS).is_quote_request, false);
+  assert.equal(normalizeParsed({}, OPTIONS).is_quote_request, false);
+});
+
+// ── fit ───────────────────────────────────────────────────────────────────
+
+const req = (over = {}) => normalizeParsed({
+  is_quote_request: true,
+  category: 'screen_print',
+  items: [{ quantity: 50, description: '50 tees, 1 colour front', garment: 'T-shirt', method: 'Screen Print' }],
+  ...over,
+}, OPTIONS);
+
+test('a normal screen-print job fits', () => {
+  assert.equal(assessFit(req()).verdict, 'fits');
+});
+
+test('embroidery past 1000 pieces is out of scope with a reason', () => {
+  const fit = assessFit(req({
+    category: 'embroidery',
+    items: [{ quantity: 1200, description: 'polos', garment: 'T-shirt', method: 'Embroidery' }],
+  }));
+  assert.equal(fit.verdict, 'out_of_scope');
+  assert.match(fit.reason, /1000-piece/);
+});
+
+test('1000 pieces of embroidery is still in scope — the rule is PAST 1000', () => {
+  const fit = assessFit(req({
+    category: 'embroidery',
+    items: [{ quantity: 1000, description: 'polos', garment: 'T-shirt', method: 'Embroidery' }],
+  }));
+  assert.equal(fit.verdict, 'fits');
+});
+
+test('an ambiguous email is reviewed, never declined', () => {
+  assert.equal(assessFit(req({ items: [] })).verdict, 'review');
+  assert.equal(assessFit(req({ category: 'unknown' })).verdict, 'review');
+  assert.equal(
+    assessFit(req({ items: [{ quantity: null, description: 'some shirts' }] })).verdict,
+    'review',
+  );
+});
+
+// ── pricing ───────────────────────────────────────────────────────────────
+
+test('a fully specified job prices and reports no assumptions', async () => {
+  const q = await priceRequest(req({
+    items: [{
+      quantity: 50, description: '50 tees', garment: 'T-shirt', quality_tier: 'Standard',
+      method: 'Screen Print', colors_per_location: 1, num_locations: 1,
+    }],
+  }), TABLES);
+  assert.equal(q.all_priced, true);
+  assert.equal(q.quantity, 50);
+  // base = (2.95 + 1.50) × 50 = 222.50; −10% tier = 200.25; +20 setup = 220.25; ×2
+  assert.equal(q.total, 440.5);
+  assert.equal(q.per_shirt, 8.81);
+  assert.deepEqual(q.assumptions, []);
+});
+
+test('every guess the engine priced on is recorded as an assumption', async () => {
+  const q = await priceRequest(req({
+    items: [{ quantity: 50, description: '50 shirts with our logo' }],
+  }), TABLES);
+  assert.equal(q.all_priced, true);
+  // Garment, tier, locations and — the expensive one — ink colours.
+  assert.ok(q.assumptions.some((a) => /Assumed garment/.test(a)));
+  assert.ok(q.assumptions.some((a) => /Assumed Standard quality/.test(a)));
+  assert.ok(q.assumptions.some((a) => /ink colour/.test(a)), 'ink-colour guess must be called out');
+});
+
+test('a line with no quantity is reported unpriced rather than defaulted to 1', async () => {
+  const q = await priceRequest(req({
+    items: [{ quantity: null, description: 'some hoodies', garment: 'Hoodie', method: 'DTF' }],
+  }), TABLES);
+  assert.equal(q.any_priced, false);
+  assert.equal(q.lines[0].priced, false);
+  assert.match(q.lines[0].reason, /no quantity/);
+});
+
+test('an engine refusal is captured on the line, not thrown', async () => {
+  // Hoodie has no Premium row in the table.
+  const q = await priceRequest(req({
+    items: [{ quantity: 20, description: 'premium hoodies', garment: 'Hoodie', quality_tier: 'Premium', method: 'DTF' }],
+  }), TABLES);
+  assert.equal(q.lines[0].priced, false);
+  assert.match(q.lines[0].reason, /Unknown garment/);
+  assert.equal(q.all_priced, false);
+});
+
+test('multi-line orders pool the quantity discount, as a web quote would', async () => {
+  const q = await priceRequest(req({
+    items: [
+      { quantity: 60, description: 'tees', garment: 'T-shirt', quality_tier: 'Standard', method: 'DTF', num_locations: 1, colors_per_location: 1 },
+      { quantity: 60, description: 'hoodies', garment: 'Hoodie', quality_tier: 'Standard', method: 'DTF', num_locations: 1, colors_per_location: 1 },
+    ],
+  }), TABLES);
+  assert.equal(q.all_priced, true);
+  // 120 pooled pieces reach the 101+ tier even though no single line does.
+  assert.equal(q.lines[0].breakdown.discount_pct, 0.2);
+  assert.equal(q.lines[0].breakdown.discount_quantity, 120);
+});
+
+test('a size mix is priced with upcharges; no size mix is priced at base', async () => {
+  const withSizes = await priceRequest(req({
+    items: [{
+      quantity: 10, description: 'tees', garment: 'T-shirt', quality_tier: 'Standard',
+      method: 'DTF', num_locations: 1, colors_per_location: 1,
+      sizes: [{ size: 'L', quantity: 8 }, { size: '2XL', quantity: 2 }],
+    }],
+  }), TABLES);
+  assert.equal(withSizes.quantity, 10);
+  assert.equal(withSizes.lines[0].breakdown.size_upcharge_total, 4); // 2 × $2
+});
+
+// ── the draft reply ───────────────────────────────────────────────────────
+
+test('an out-of-scope job gets a call-me note with no price in it', () => {
+  const parsed = req({ category: 'embroidery' });
+  const reply = buildDraftReply(parsed, { lines: [], all_priced: false, quantity: 0, total: 0, per_shirt: null }, { verdict: 'out_of_scope' });
+  assert.match(reply, /470\) 622-1392/);
+  assert.doesNotMatch(reply, /\$/, 'no number should appear on a job we have not priced');
+});
+
+test('open questions become the body of the reply, and no total is quoted', () => {
+  const parsed = req({ open_questions: ['What sizes do you need?'] });
+  const reply = buildDraftReply(parsed, { lines: [], all_priced: false, quantity: 0, total: 0, per_shirt: null }, { verdict: 'review' });
+  assert.match(reply, /What sizes do you need\?/);
+  assert.doesNotMatch(reply, /\$/);
+});
+
+test('a clean quote states the per-shirt price and the total', () => {
+  const reply = buildDraftReply(req(), {
+    lines: [], all_priced: true, quantity: 50, total: 440.5, per_shirt: 8.81, turnaround_days: 10,
+  }, { verdict: 'fits' });
+  assert.match(reply, /\$8\.81 each/);
+  assert.match(reply, /\$440\.50 all in/);
+});
