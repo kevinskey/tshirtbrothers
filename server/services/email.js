@@ -2869,3 +2869,107 @@ export async function sendQuoteRequestAckToCustomer(quote) {
     console.error('[Email] Failed to send quote request ack:', err);
   }
 }
+
+/**
+ * Quote Agent morning digest — the "clarify with me" half of the agent.
+ *
+ * One email a day listing what came in overnight, what the agent made of
+ * each request, and what it wants Doc to decide. Deliberately contains no
+ * approve/decline links: approving sends a real quote to a real customer,
+ * and a one-click link in an email is a bad place for that decision to be
+ * made by accident, or by anyone who later gets forwarded the thread.
+ *
+ * `requests` are quote_agent_requests rows; `market` is the internal
+ * market-position note (how our prices currently sit against the field).
+ * `digestTo` comes from the caller rather than being read here — nothing
+ * else in this module touches the database and it shouldn't start.
+ */
+export async function sendQuoteAgentDigest(requests, { market, digestTo } = {}) {
+  const to = [digestTo || ADMIN_EMAIL];
+
+  const needsDoc = requests.filter((r) => r.status === 'pending');
+  if (needsDoc.length === 0) {
+    // Nothing to decide: say so in one line rather than sending a page of
+    // empty tables, so the digest staying short stays meaningful.
+    return sendMail({
+      from: FROM_EMAIL,
+      to,
+      subject: 'Quote Agent — nothing new overnight',
+      html: baseLayout('Quote Agent', `
+        <h2 style="margin:0 0 8px;font-size:20px;color:${BRAND_DARK};">No new quote requests</h2>
+        <p style="margin:0 0 20px;font-size:15px;color:#6b7280;">
+          The mailbox was checked and nothing came in that looks like a quote request.
+        </p>
+        ${primaryButton('Open the Quote Agent', `${DOMAIN}/admin?section=quote-agent`)}
+      `),
+    }).catch((err) => console.error('[Email] quote agent digest (empty) failed:', err));
+  }
+
+  const money = (n) => (n == null ? '—' : `$${Number(n).toFixed(2)}`);
+
+  const card = (r) => {
+    const q = r.draft_quote || {};
+    const c = r.competitor || {};
+    const questions = Array.isArray(r.open_questions) ? r.open_questions : [];
+    const badge = r.fit_verdict === 'fits'
+      ? `<span style="background:#dcfce7;color:#166534;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;">PRICED — ready to approve</span>`
+      : r.fit_verdict === 'out_of_scope'
+        ? `<span style="background:#fee2e2;color:#991b1b;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;">NEEDS A CALL</span>`
+        : `<span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;">NEEDS YOUR READ</span>`;
+
+    const comparison = c.available
+      ? `<p style="margin:8px 0 0;font-size:13px;color:#374151;">
+           <strong>vs market:</strong> ours ${money(c.tsb_unit)}/pc ·
+           ${c.entries.map((e) => `${theme.escapeHtml(e.competitor)} ${money(e.their_unit)}${e.same_quantity ? '' : `<span style="color:#9ca3af;"> @${e.their_quantity}</span>`}${e.stale ? '<span style="color:#9ca3af;"> (stale)</span>' : ''}`).join(' · ')}
+           ${c.verdict === 'under_all' ? '<br><span style="color:#166534;">We are under everyone we track.</span>'
+      : c.verdict === 'over_all' ? `<br><span style="color:#991b1b;">We are OVER everyone we track — cheapest known is ${money(c.best_competitor_unit)}.</span>`
+        : '<br><span style="color:#92400e;">Mixed — we are under some and over others.</span>'}
+         </p>`
+      : `<p style="margin:8px 0 0;font-size:13px;color:#9ca3af;">vs market: ${theme.escapeHtml(c.reason || 'no comparison available')}</p>`;
+
+    return `
+      <div style="border:1px solid #e5e7eb;border-radius:10px;padding:14px;margin:0 0 12px;">
+        <div style="margin:0 0 6px;">${badge}</div>
+        <p style="margin:0 0 2px;font-size:15px;font-weight:600;color:${BRAND_DARK};">
+          ${theme.escapeHtml(r.customer_name || r.customer_email)}
+        </p>
+        <p style="margin:0 0 8px;font-size:13px;color:#6b7280;">
+          ${theme.escapeHtml(r.customer_email)}${r.subject ? ` · ${theme.escapeHtml(r.subject)}` : ''}
+        </p>
+        <p style="margin:0;font-size:14px;color:#111827;">
+          <strong>${q.quantity || 0} pc</strong> · ${money(q.per_shirt)}/pc ·
+          <strong>${money(q.total)}</strong>
+        </p>
+        ${r.fit_reason ? `<p style="margin:8px 0 0;font-size:13px;color:#92400e;">${theme.escapeHtml(r.fit_reason)}</p>` : ''}
+        ${questions.length ? `<p style="margin:8px 0 0;font-size:13px;color:#374151;"><strong>Needs answering:</strong><br>${questions.map((x) => `• ${theme.escapeHtml(x)}`).join('<br>')}</p>` : ''}
+        ${Array.isArray(q.assumptions) && q.assumptions.length ? `<p style="margin:8px 0 0;font-size:13px;color:#6b7280;"><strong>Priced assuming:</strong><br>${q.assumptions.map((x) => `• ${theme.escapeHtml(x)}`).join('<br>')}</p>` : ''}
+        ${comparison}
+      </div>`;
+  };
+
+  const ready = needsDoc.filter((r) => r.fit_verdict === 'fits');
+  const body = `
+    <h2 style="margin:0 0 8px;font-size:20px;color:${BRAND_DARK};">
+      ${needsDoc.length} quote request${needsDoc.length === 1 ? '' : 's'} waiting on you
+    </h2>
+    <p style="margin:0 0 20px;font-size:15px;color:#6b7280;">
+      ${ready.length} priced and ready to approve, ${needsDoc.length - ready.length} needing a decision.
+      Nothing has been sent to any of these customers.
+    </p>
+    ${needsDoc.map(card).join('')}
+    ${primaryButton('Review and approve', `${DOMAIN}/admin?section=quote-agent`)}
+    ${market ? `<p style="margin:20px 0 0;font-size:13px;color:#6b7280;border-top:1px solid #e5e7eb;padding-top:12px;">${theme.escapeHtml(market)}</p>` : ''}
+  `;
+
+  try {
+    await sendMail({
+      from: FROM_EMAIL,
+      to,
+      subject: `Quote Agent — ${needsDoc.length} request${needsDoc.length === 1 ? '' : 's'} waiting${ready.length ? ` (${ready.length} ready to send)` : ''}`,
+      html: baseLayout('Quote Agent', body),
+    });
+    console.log(`[Email] Quote Agent digest sent (${needsDoc.length} pending)`);
+  } catch (err) {
+    console.error('[Email] quote agent digest failed:', err);
+  }
+}

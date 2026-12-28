@@ -54,6 +54,7 @@ import {
   Printer,
   Gem,
   Boxes,
+  Bot,
 } from 'lucide-react';
 import { QUOTE_MARKUP } from '@/lib/pricing';
 import QuickBillModal from '@/components/admin/QuickBillModal';
@@ -200,13 +201,14 @@ import PurchasingAdmin from '@/components/admin/PurchasingAdmin';
 import ShipLabelModal from '@/components/admin/ShipLabelModal';
 import JdsAdmin from '@/components/admin/JdsAdmin';
 import MailAdmin from '@/components/admin/MailAdmin';
+import QuoteAgentAdmin from '@/components/admin/QuoteAgentAdmin';
 import ArtLibraryAdmin from '@/components/admin/ArtLibraryAdmin';
 import ShelfStockAdmin from '@/components/admin/ShelfStockAdmin';
 import RhinestoneAdmin from '@/components/admin/RhinestoneAdmin';
 import { classifyQuote, draftReply, suggestPrice, type QuoteTriage, type DraftReply, type PriceSuggestion } from '@/services/deepseek';
 
-type Section = 'dashboard' | 'quotes' | 'products' | 'shelf-stock' | 'art-library' | 'categories' | 'designs' | 'customers' | 'orders' | 'invoices' | 'blog' | 'pricing' | 'instant-quote-pricing' | 'promotions' | 'workspace' | 'gangsheet' | 'embroidery' | 'mockups' | 'fonts' | 'campaigns' | 'newsletters' | 'christmas-gifts' | 'hero-slides' | 'prospects' | 'purchasing' | 'jds' | 'bling' | 'mail' | 'texts' | 'settings';
-const VALID_SECTIONS: Section[] = ['dashboard', 'quotes', 'products', 'shelf-stock', 'art-library', 'categories', 'designs', 'customers', 'orders', 'invoices', 'blog', 'pricing', 'instant-quote-pricing', 'promotions', 'workspace', 'gangsheet', 'embroidery', 'mockups', 'fonts', 'campaigns', 'newsletters', 'christmas-gifts', 'hero-slides', 'prospects', 'purchasing', 'jds', 'bling', 'mail', 'texts', 'settings'];
+type Section = 'dashboard' | 'quotes' | 'products' | 'shelf-stock' | 'art-library' | 'categories' | 'designs' | 'customers' | 'orders' | 'invoices' | 'blog' | 'pricing' | 'instant-quote-pricing' | 'promotions' | 'workspace' | 'gangsheet' | 'embroidery' | 'mockups' | 'fonts' | 'campaigns' | 'newsletters' | 'christmas-gifts' | 'hero-slides' | 'prospects' | 'purchasing' | 'jds' | 'bling' | 'mail' | 'quote-agent' | 'texts' | 'settings';
+const VALID_SECTIONS: Section[] = ['dashboard', 'quotes', 'products', 'shelf-stock', 'art-library', 'categories', 'designs', 'customers', 'orders', 'invoices', 'blog', 'pricing', 'instant-quote-pricing', 'promotions', 'workspace', 'gangsheet', 'embroidery', 'mockups', 'fonts', 'campaigns', 'newsletters', 'christmas-gifts', 'hero-slides', 'prospects', 'purchasing', 'jds', 'bling', 'mail', 'quote-agent', 'texts', 'settings'];
 
 // Which section a fresh mount should land on, read straight off the URL.
 // This has to be the useState initializer, not an effect: the URL-sync
@@ -285,6 +287,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     { key: 'quotes',    label: 'Quotes',       icon: ClipboardList },
     { key: 'invoices',  label: 'Invoices',     icon: Receipt },
     { key: 'mail',      label: 'Mail',         icon: Mail },
+    { key: 'quote-agent', label: 'Quote Agent', icon: Bot },
     { key: 'texts',     label: 'Texts',        icon: MessageSquare },
     { key: 'customers', label: 'Customers',    icon: Users },
     { key: 'group-stores', label: 'Web Stores', icon: Store, to: '/admin/group-stores' },
@@ -9065,6 +9068,7 @@ export default function AdminPage() {
 
         {activeSection === 'prospects' && <ProspectsAdmin />}
         {activeSection === 'mail' && <MailAdmin />}
+        {activeSection === 'quote-agent' && <QuoteAgentAdmin />}
         {activeSection === 'texts' && (
           <TextsAdmin
             onOpenQuote={(quoteId) => {
