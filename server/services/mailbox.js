@@ -1,11 +1,16 @@
 // Unified *@tshirtbrothers.com mailbox: IMAP sync from Purelymail into
 // mail_messages, and SMTP sending as any alias on the domain.
 //
-// Credentials come from MAIL_IMAP_USER / MAIL_IMAP_PASS (a Purelymail app
-// password). If they're not set, everything here no-ops so the rest of the
-// app is unaffected. Transactional email (receipts, quote notifications)
-// still goes through Resend in services/email.js — this module is only the
-// admin-facing mailbox.
+// Credentials come from MAIL_IMAP_PASS (a Purelymail app password) plus
+// MAIL_IMAP_LOGIN — the Purelymail ACCOUNT user to authenticate as, e.g.
+// kevinskey@purelymail.com. MAIL_IMAP_USER is a different thing: the
+// @tshirtbrothers.com address we treat as our own identity (see auth()
+// below for why conflating the two broke the sync for ~24 days). When
+// MAIL_IMAP_LOGIN is unset it falls back to MAIL_IMAP_USER, which is the
+// old behaviour. If user/pass aren't set, everything here no-ops so the
+// rest of the app is unaffected. Transactional email (receipts, quote
+// notifications) still goes through Resend in services/email.js — this
+// module is only the admin-facing mailbox.
 
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
@@ -29,8 +34,29 @@ export function mailStatus() {
   return { configured: mailConfigured(), syncing, lastSync, lastError };
 }
 
+// The LOGIN and the IDENTITY are two different things and must stay
+// separate.
+//
+// Purelymail authenticates as the account user (kevinskey@purelymail.com);
+// MAIL_IMAP_USER is the @tshirtbrothers.com address we treat as "ours" and
+// is used for two unrelated jobs below — deciding whether an INBOX message
+// is really one of our own archived sends (isArchiveCopy), and the default
+// From on an outgoing message, which MUST be on our domain or sendMail
+// rejects it.
+//
+// Found 2026-12-28: IMAP auth had been failing for ~24 days with
+// "Invalid credentials" because MAIL_IMAP_USER was being used as the login.
+// The stored password was fine. Setting MAIL_IMAP_LOGIN fixes the auth
+// without dragging the account address into the identity logic — flipping
+// MAIL_IMAP_USER instead would have made isArchiveCopy() true for EVERY
+// message from our own domain (since an @purelymail.com address never
+// appears in their To/Cc), filing admin notifications under Sent and
+// hiding them from the inbox.
 function auth() {
-  return { user: process.env.MAIL_IMAP_USER, pass: process.env.MAIL_IMAP_PASS };
+  return {
+    user: process.env.MAIL_IMAP_LOGIN || process.env.MAIL_IMAP_USER,
+    pass: process.env.MAIL_IMAP_PASS,
+  };
 }
 
 // The @tshirtbrothers.com address this message was sent to — that's the
