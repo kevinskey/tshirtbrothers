@@ -224,7 +224,43 @@ export function normalizeParsed(raw, options) {
  * own reading of an ambiguous email.
  * ------------------------------------------------------------------------- */
 
-export function assessFit(parsed) {
+/**
+ * Is this message about a quote we ALREADY sent?
+ *
+ * Found in production on the first sweep: a customer forwarded our own
+ * "Your T-Shirt Brothers quote — $72.52 for 2 t-shirts" back to us with
+ * questions. Triage read it as a fresh request and drafted $51.80 — a
+ * number $20.72 under the one he was holding. Re-pricing an existing quote
+ * from the customer's own forward is never right: the original has context
+ * (rush, a picked product, an admin edit) that the email body doesn't carry.
+ *
+ * So these are flagged for a human and never priced as new work. Matching
+ * is on OUR OWN outbound wording, which is stable and ours to change.
+ */
+export function referencesExistingQuote({ subject, body }) {
+  const hay = `${subject || ''}\n${String(body || '').slice(0, 4000)}`;
+  const patterns = [
+    /Your T-?Shirt Brothers quote/i,     // sendInstantQuoteToCustomer subject
+    /\bInvoice\s+TSB-\d+/i,              // invoice number
+    /\bQuote\s*#\s*\d+/i,                // admin quote references
+    /(Deposit|Balance)\s+due\s+—\s+Invoice/i,
+    /tshirtbrothers\.com\/invoice\/view\//i,
+    /tshirtbrothers\.com\/quote\?id=/i,
+  ];
+  const hit = patterns.find((re) => re.test(hay));
+  return hit ? hay.match(hit)?.[0]?.trim().slice(0, 120) || true : null;
+}
+
+export function assessFit(parsed, context = {}) {
+  if (context.existingQuoteRef) {
+    return {
+      verdict: 'review',
+      reason: `This is about a quote we already sent ("${context.existingQuoteRef}") — open that quote and reply there. `
+        + 'Nothing here was priced, because re-pricing from a forwarded email loses whatever the original carried '
+        + '(rush, a picked product, your edits) and can undercut the number the customer is already holding.',
+    };
+  }
+
   const totalQty = parsed.items.reduce((n, it) => n + (it.quantity || 0), 0);
 
   if (parsed.category === 'embroidery' && totalQty > EMBROIDERY_MAX_PIECES) {
@@ -267,10 +303,40 @@ const DEFAULTS = {
   colors_per_location: 1,
 };
 
-export async function priceRequest(parsed, tables) {
+/**
+ * How many days EARLIER than our standard turnaround the customer needs it —
+ * what the engine charges rush against.
+ *
+ * This used to be hardcoded to 0, so EVERY drafted quote was priced as a
+ * non-rush job even when the email named a date. On the first production
+ * sweep that produced a draft $20.72 BELOW a quote we had already sent the
+ * same customer (the original carried a 2-day rush), which is the worst
+ * possible direction for the error to go: approving it would have undercut
+ * our own live quote.
+ *
+ * Calendar days, matching how the /quote wizard counts them.
+ */
+export function rushDaysFor(neededBy, tables, now = new Date()) {
+  if (!neededBy) return 0;
+  const due = new Date(`${neededBy}T00:00:00Z`);
+  if (Number.isNaN(due.getTime())) return 0;
+  const standard = Number(tables.settings?.standard_turnaround) || 10;
+  const daysOut = Math.ceil((due.getTime() - now.getTime()) / 86_400_000);
+  // Past-dated or same-day requests clamp at the full ladder rather than
+  // going negative (which would have DISCOUNTED an impossible deadline).
+  return Math.max(0, Math.min(standard, standard - daysOut));
+}
+
+export async function priceRequest(parsed, tables, now = new Date()) {
   const assumptions = [];
   const lines = [];
   const pooled = parsed.items.reduce((n, it) => n + (it.quantity || 0), 0);
+  const rushDays = rushDaysFor(parsed.needed_by, tables, now);
+  if (rushDays > 0) {
+    assumptions.push(
+      `Priced as a rush job — ${rushDays} day(s) inside our standard turnaround, from the ${parsed.needed_by} date in the email.`,
+    );
+  }
 
   for (const it of parsed.items) {
     if (!it.quantity) {
@@ -308,7 +374,7 @@ export async function priceRequest(parsed, tables) {
         ...(it.sizes?.length ? { sizes: it.sizes } : { quantity: it.quantity }),
         // Pool the discount across lines, same as a multi-line web quote.
         discountQuantity: pooled,
-        rushDays: 0,
+        rushDays,
       }, tables);
       lines.push({
         description: it.description,
@@ -449,8 +515,14 @@ export async function triageMail(mail, { tables, options }) {
     });
   }
 
-  const fit = assessFit(parsed);
-  const quote = fit.verdict === 'out_of_scope'
+  const existingQuoteRef = referencesExistingQuote({
+    subject: mail.subject,
+    body: mail.body_text || mail.snippet,
+  });
+  const fit = assessFit(parsed, { existingQuoteRef });
+  // Neither an out-of-scope job nor a follow-up on an existing quote gets a
+  // number: in both cases a drafted price would be actively misleading.
+  const quote = (fit.verdict === 'out_of_scope' || existingQuoteRef)
     ? { lines: [], assumptions: [], all_priced: false, any_priced: false, total: 0, quantity: 0, per_shirt: null }
     : await priceRequest(parsed, tables);
 

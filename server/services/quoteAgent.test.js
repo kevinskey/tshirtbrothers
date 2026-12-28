@@ -236,3 +236,68 @@ test('a clean quote states the per-shirt price and the total', () => {
   assert.match(reply, /\$8\.81 each/);
   assert.match(reply, /\$440\.50 all in/);
 });
+
+// ── rush, and the quote-we-already-sent trap ──────────────────────────────
+//
+// Both of these come from the first production sweep (2026-12-28), which
+// drafted $51.80 for a customer forwarding back our own $72.52 quote.
+
+import { rushDaysFor, referencesExistingQuote } from './quoteAgent.js';
+
+const NOW = new Date('2026-12-28T12:00:00Z');
+
+test('no deadline means no rush', () => {
+  assert.equal(rushDaysFor(null, TABLES, NOW), 0);
+  assert.equal(rushDaysFor('not a date', TABLES, NOW), 0);
+});
+
+test('a deadline inside the standard turnaround charges rush per day early', () => {
+  // standard_turnaround is 10; needed in 4 days => 6 days early.
+  assert.equal(rushDaysFor('2027-01-01', TABLES, NOW), 6);
+});
+
+test('a comfortable deadline is not a rush job', () => {
+  assert.equal(rushDaysFor('2027-03-01', TABLES, NOW), 0);
+});
+
+test('a past-due date clamps to the full ladder instead of discounting', () => {
+  // The bug this guards: daysOut negative => standard - daysOut > standard,
+  // and an unclamped value would have scaled the surcharge without limit.
+  assert.equal(rushDaysFor('2026-12-01', TABLES, NOW), 10);
+  assert.equal(rushDaysFor('2026-12-28', TABLES, NOW), 10);
+});
+
+test('rush actually reaches the price, and is disclosed as an assumption', async () => {
+  const items = [{
+    quantity: 50, description: 'tees', garment: 'T-shirt', quality_tier: 'Standard',
+    method: 'DTF', num_locations: 1, colors_per_location: 1,
+  }];
+  const calm = await priceRequest(req({ items, needed_by: null }), TABLES, NOW);
+  const rushed = await priceRequest(req({ items, needed_by: '2027-01-01' }), TABLES, NOW);
+  assert.ok(rushed.total > calm.total, 'a rush deadline must cost more than a calm one');
+  assert.ok(rushed.assumptions.some((a) => /rush/i.test(a)), 'the rush must be disclosed');
+});
+
+test('our own quote email, forwarded back, is recognised', () => {
+  assert.ok(referencesExistingQuote({
+    subject: 'Fw: Your T-Shirt Brothers quote — $72.52 for 2 t-shirts', body: '',
+  }));
+  assert.ok(referencesExistingQuote({ subject: 'Re: question', body: 'about Invoice TSB-1042' }));
+  assert.ok(referencesExistingQuote({ subject: '', body: 'see https://tshirtbrothers.com/invoice/view/88' }));
+  assert.ok(referencesExistingQuote({ subject: 'Quote #330 question', body: '' }));
+});
+
+test('an ordinary new request is not mistaken for an existing quote', () => {
+  assert.equal(referencesExistingQuote({
+    subject: 'Need a quote for 50 shirts', body: 'Can you price 50 tees for our team?',
+  }), null);
+  assert.equal(referencesExistingQuote({ subject: '', body: '' }), null);
+});
+
+test('a follow-up on an existing quote is sent to review, never re-priced', () => {
+  const fit = assessFit(req(), { existingQuoteRef: 'Your T-Shirt Brothers quote' });
+  assert.equal(fit.verdict, 'review');
+  assert.match(fit.reason, /already sent/);
+  // The reason has to say WHY there's no number, or it reads as a failure.
+  assert.match(fit.reason, /undercut/);
+});
