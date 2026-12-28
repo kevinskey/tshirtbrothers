@@ -11,7 +11,7 @@ before(async()=>{
 });
 after(()=>pg.close());
 function setup(){
- const f=fixture(),service=new Postage(db,f);
+ const f=fixture(),service=new Postage(db,f);service.live=false;
  const call=(action,data,who=buyer)=>service.handle(who,action,data);
  async function start(){
   const {id}=await call('quote',parcelRequest);
@@ -19,8 +19,8 @@ function setup(){
  }
  return {...f,call,service,start};
 }
-test('disabled or mismatched payment modes never send addresses or start checkout',async()=>{
- for(const values of [{},{...env,DAHOMEY_POSTAGE_DISABLED:'1'},{...env,EASYPOST_API_KEY:'EZAKfixture'},{...env,STRIPE_SECRET_KEY:'sk_live_abc'}]){
+test('missing credentials and disabled payment modes never send addresses or start checkout',async()=>{
+ for(const values of [{},{...env,DAHOMEY_POSTAGE_DISABLED:'1'},{...env,EASYPOST_API_KEY:''},{...env,STRIPE_SECRET_KEY:''}]){
   const f=fixture(),s=new Postage(db,{...f,env:values});
   assert.equal((await s.list(buyer)).enabled,false);
   await assert.rejects(s.handle(buyer,'quote',parcelRequest),{status:503});
@@ -67,7 +67,7 @@ test('a lost purchase response is reconciled after restart without a second purc
  const f=setup(),order=await f.start();f.pay();f.flags.lost=true;
  await f.call('check',order);assert.equal(f.stats.buys,1);
  await pg.query('UPDATE dh_postage_orders SET due=now() WHERE id=$1',[order.id]);
- await new Postage(db,f).tick();
+ const next=new Postage(db,f);next.live=false;await next.tick();
  assert.equal((await f.call('status')).orders[0].state,'ready');assert.equal(f.stats.buys,1);
 });
 test('failed carrier purchase refunds a verified charge once even if the buyer never returns',async()=>{
@@ -76,4 +76,16 @@ test('failed carrier purchase refunds a verified charge once even if the buyer n
  await f.service.tick();await f.service.tick();
  assert.equal((await f.call('status')).orders[0].state,'refunded');
  assert.equal(f.stats.buys,1);assert.equal(f.stats.refunds,1);
+});
+test('provider modes come from both APIs and mismatches never allow checkout',async()=>{
+ for(const [paid,shipping,ok] of [[true,'production',true],[false,'test',true],[true,'test',false],[false,'production',false],[true,null,false],[undefined,'production',false]]){
+  const s=new Postage(db,{env:{STRIPE_SECRET_KEY:'sample-stripe',EASYPOST_API_KEY:'sample-postage'},fetcher:async(url,options)=>{
+   assert.equal(options.redirect,'error');
+   assert.equal(options.body,undefined);
+   return Response.json(url.includes('stripe.com')?{livemode:paid}:{shipments:[{mode:shipping}]});
+  }});
+  assert.equal(await s.checkProviders(),ok);
+  assert.equal(s.live,ok?paid:null);
+  if(!ok)await assert.rejects(s.handle(buyer,'quote',parcelRequest),{status:503});
+ }
 });

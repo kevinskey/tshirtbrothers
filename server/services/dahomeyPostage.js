@@ -50,11 +50,12 @@ class ProviderError extends Error{
 export class Postage{
  constructor(db,{env=process.env,fetcher=fetch}={}){
   this.db=db;this.fetcher=fetcher;
-  this.stripe=env.STRIPE_SECRET_KEY||'';this.easy=env.EASYPOST_API_KEY||'';
+  this.stripe=(env.STRIPE_SECRET_KEY||'').trim();
+  this.easy=(env.EASYPOST_API_KEY||'').trim();
   this.origin='https://dahomey.app';
-  this.live=this.stripe.startsWith('sk_live_');
-  const mode=this.live?'live':'test';
-  this.enabled=Boolean(db&&env.DAHOMEY_POSTAGE_DISABLED!=='1'&&this.stripe.startsWith('sk_'+mode+'_')&&this.easy.startsWith(this.live?'EZAK':'EZTK')&&/^https:\/\/[a-z0-9.-]+$/i.test(this.origin||''));
+  this.enabled=Boolean(db&&env.DAHOMEY_POSTAGE_DISABLED!=='1'&&this.stripe&&this.easy);
+  this.live=null;
+  this.reason=!this.stripe?'stripe-setup':!this.easy?'shipping-setup':'disabled';
  }
  async initialize(){
   if(!this.db)return false;
@@ -77,17 +78,29 @@ export class Postage{
   return this.request('https://api.stripe.com/v1/'+path,headers,values?new URLSearchParams(values):undefined);
  }
  async checkProviders(){
-  // Validate credentials without buying, rating a shipment, or reading response data.
-  const probe=async(url,authorization)=>{
-   const r=await this.fetcher(url,{headers:{Authorization:authorization},redirect:'error',signal:AbortSignal.timeout(7000)});
-   await r.body?.cancel();
-   return r.ok;
+  // Provider responses are authoritative. Keep only mode flags. A key name
+  // or prefix cannot establish whether a label or charge would be real.
+  const get=async(url,authorization,field)=>{
+   try{
+    const r=await this.fetcher(url,{headers:{Authorization:authorization},redirect:'error',signal:AbortSignal.timeout(9000)});
+    if(!r.ok){await r.body?.cancel();return null}
+    return field(await r.json());
+   }catch{return null}
   };
-  const results=await Promise.all([
-   probe('https://api.stripe.com/v1/balance','Bearer '+this.stripe),
-   probe('https://api.easypost.com/v2/carrier_accounts','Basic '+Buffer.from(this.easy+':').toString('base64'))
+  const [paid,shipping]=await Promise.all([
+   get('https://api.stripe.com/v1/balance','Bearer '+this.stripe,d=>d.livemode),
+   get('https://api.easypost.com/v2/shipments?page_size=1','Basic '+Buffer.from(this.easy+':').toString('base64'),d=>d.shipments?.[0]?.mode)
   ]);
-  return results.every(Boolean);
+  this.live=null;
+  if(typeof paid!=='boolean'){this.reason='stripe-check';return false}
+  if(!['test','production'].includes(shipping)){this.reason='shipping-check';return false}
+  if(paid!==(shipping==='production')){
+   this.reason=paid?'shipping-test':'stripe-test';
+   return false;
+  }
+  this.live=paid;
+  this.reason='ready';
+  return true;
  }
  async quote(buyer,data){
   const shipment={from_address:address(data.from),to_address:address(data.to),parcel:parcel(data.parcel),options:{label_format:'PDF'}};
@@ -210,7 +223,7 @@ export class Postage{
   return true;
  }
  async tick(){
-  if(!this.enabled||this.busy)return;
+  if(!this.enabled||typeof this.live!=='boolean'||this.busy)return;
   this.busy=true;
   try{
    await this.db.query("DELETE FROM dh_postage_nonces WHERE used_at<now()-interval '5 minutes'");
@@ -219,7 +232,7 @@ export class Postage{
   }finally{this.busy=false}
  }
  async list(buyer){
-  if(!this.enabled)return {enabled:false,orders:[]};
+  if(!this.enabled||typeof this.live!=='boolean')return {enabled:false,orders:[]};
   const orders=(await this.db.query(`SELECT * FROM dh_postage_orders WHERE buyer=$1 AND live=$2
    AND state NOT IN ('quoted','expired') ORDER BY created_at DESC LIMIT 50`,[buyer,this.live])).rows.map(r=>{
    const {cents,carrier,service}=chosen(r);
@@ -246,7 +259,7 @@ export class Postage{
  async handle(buyer,action,data){
   try{
    if(action==='status')return await this.list(buyer);
-   if(!this.enabled)invalid('Postage checkout is not configured.',503);
+   if(!this.enabled||typeof this.live!=='boolean')invalid('Postage checkout is not configured.',503);
    if(!data||typeof data!=='object'||Array.isArray(data))invalid();
    if(action==='quote')return await this.quote(buyer,data);
    if(action==='checkout')return await this.checkout(buyer,data);
