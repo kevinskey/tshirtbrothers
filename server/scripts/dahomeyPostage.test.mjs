@@ -89,3 +89,21 @@ test('provider modes come from both APIs and mismatches never allow checkout',as
   if(!ok)await assert.rejects(s.handle(buyer,'quote',parcelRequest),{status:503});
  }
 });
+test('store client checks an unpurchased quote before the first sale, without creating or buying anything',async()=>{
+ const events=[];
+ const f=fixture();
+ const getShippingClient=()=>({Shipment:{
+  all:async input=>{events.push(input);return {shipments:input.purchased?[]:[{mode:'test'}]}},
+  create:async data=>(await f.fetcher('https://api.easypost.com/v2/shipments',{headers:{Authorization:'Basic '+Buffer.from(env.EASYPOST_API_KEY+':').toString('base64')},body:JSON.stringify({shipment:data}),redirect:'error'})).json(),
+  retrieve:async id=>f.shipments.get(id),
+  buy:async (id,rateId)=>({...f.shipments.get(id),selected_rate:{id:rateId},tracking_code:'TRACK-SDK',postage_label:{label_url:'https://files.easypost.com/label.pdf'}})
+ }});
+ const s=new Postage(db,{env,getShippingClient,fetcher:(url,opt)=>url.endsWith('/balance')?Response.json({livemode:false}):f.fetcher(url,opt)});
+ assert.equal(await s.checkProviders(),true);
+ assert.deepEqual(events,[{purchased:false,page_size:5}]);
+ assert.equal(f.shipments.size,0);
+ const {id}=await s.handle(buyer,'quote',parcelRequest);
+ await s.handle(buyer,'checkout',{id,rate:'rate_low'});
+ f.pay();await s.handle(buyer,'check',{id});
+ assert.equal((await s.list(buyer)).orders[0].tracking,'TRACK-SDK');
+});

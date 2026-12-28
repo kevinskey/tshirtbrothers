@@ -48,8 +48,8 @@ class ProviderError extends Error{
  constructor(status){super('Postage provider unavailable');this.status=status}
 }
 export class Postage{
- constructor(db,{env=process.env,fetcher=fetch}={}){
-  this.db=db;this.fetcher=fetcher;
+ constructor(db,{env=process.env,fetcher=fetch,getShippingClient}={}){
+  this.db=db;this.fetcher=fetcher;this.getShippingClient=getShippingClient;
   this.stripe=(env.STRIPE_SECRET_KEY||'').trim();
   this.easy=(env.EASYPOST_API_KEY||'').trim();
   this.origin='https://dahomey.app';
@@ -67,7 +67,18 @@ export class Postage{
   if(!r.ok)throw new ProviderError(r.status);
   return r.json();
  }
- easyPost(path,body){
+ async easyPost(path,body){
+  if(this.getShippingClient){
+   // Use the same client and account as store shipping. No administrator
+   // token, store order ID or store fulfillment endpoint is involved.
+   const {Shipment}=this.getShippingClient();
+   try{
+    if(path==='')return await Shipment.create(body.shipment);
+    const id=path.split('/')[1];
+    if(path.endsWith('/buy'))return await Shipment.buy(id,body.rate.id);
+    return await Shipment.retrieve(id);
+   }catch(err){throw new ProviderError(err.statusCode||502)}
+  }
   return this.request('https://api.easypost.com/v2/shipments'+path,{
    Authorization:'Basic '+Buffer.from(this.easy+':').toString('base64'),'Content-Type':'application/json'
   },body?JSON.stringify(body):undefined);
@@ -76,6 +87,25 @@ export class Postage{
   const headers={Authorization:'Bearer '+this.stripe,'Stripe-Version':'2024-06-20'};
   if(values){headers['Content-Type']='application/x-www-form-urlencoded';headers['Idempotency-Key']=key}
   return this.request('https://api.stripe.com/v1/'+path,headers,values?new URLSearchParams(values):undefined);
+ }
+ async shippingMode(){
+  const client=this.getShippingClient();
+  // EasyPost defaults to purchased shipments only. A new account may have
+  // quotes but no purchases. Never create or buy a shipment from a probe.
+  for(const purchased of [false,true]){
+   try{
+    const page=await client.Shipment.all({purchased,page_size:5});
+    const first=(page.shipments||page)[0];
+    if(!first)continue;
+    const mode=first.mode||first.rates?.[0]?.mode||first.parcel?.mode;
+    if(mode)return mode;
+    if(first.id)return (await client.Shipment.retrieve(first.id)).mode;
+   }catch{}
+  }
+  try{
+   const page=await client.Address.all({page_size:5});
+   return (page.addresses||page)[0]?.mode;
+  }catch{return null}
  }
  async checkProviders(){
   // Provider responses are authoritative. Keep only mode flags. A key name
@@ -89,7 +119,7 @@ export class Postage{
   };
   const [paid,shipping]=await Promise.all([
    get('https://api.stripe.com/v1/balance','Bearer '+this.stripe,d=>d.livemode),
-   get('https://api.easypost.com/v2/shipments?page_size=1','Basic '+Buffer.from(this.easy+':').toString('base64'),d=>d.shipments?.[0]?.mode)
+   this.getShippingClient?this.shippingMode():get('https://api.easypost.com/v2/shipments?purchased=false&page_size=5','Basic '+Buffer.from(this.easy+':').toString('base64'),d=>d.shipments?.[0]?.mode)
   ]);
   this.live=null;
   if(typeof paid!=='boolean'){this.reason='stripe-check';return false}
