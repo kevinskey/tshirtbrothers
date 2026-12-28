@@ -1,0 +1,9 @@
+# DaHomey postage
+
+The sole integration route is `POST /api/dahomey/postage/v1`. Only the DaHomey application server can sign requests. The public verification key is in the route. Each signed body includes the audience, a random one-use nonce, the time, a pseudonymous buyer reference, one action and its data. A replay or a timestamp outside the one-minute window is rejected. Requests cannot designate arbitrary URLs, store orders or provider endpoints.
+
+The store's existing Stripe and EasyPost accounts process label purchases. Test keys must be paired with test keys. Live keys must be paired with live keys. The customer pays the exact carrier quote in USD. The business covers processing costs and any carrier adjustments. The seller's store order and customer notification workflows stay separate. The checkout return destination is fixed to DaHomey.
+
+The service creates two isolated tables on first use, `dh_postage_nonces` and `dh_postage_orders`. The latter stores order references, rate choices, status and tracking. No full address, payment card or label file is persisted there. The buyer must authenticate with DaHomey to retrieve a PDF. The worker checks payment and shipment status even if the buyer leaves checkout. An uncertain carrier purchase must be reconciled against the same shipment before any replacement. Inspect orders in state `review` in Stripe and EasyPost. Set `DAHOMEY_POSTAGE_DISABLED=1` for an emergency stop. Check outstanding payments before stopping the worker.
+
+Run `npm test` in the server directory to check request authentication. To exercise the database and checkout without contacting providers, install `@electric-sql/pglite` as a temporary test dependency and run `node --test scripts/dahomeyPostage.test.mjs`. The test uses synthetic credentials and shipment data.
