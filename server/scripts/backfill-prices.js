@@ -1,3 +1,8 @@
+// SUPERSEDED by backfill-sku-data.js — prefer that. This needs one request
+// per style (~6200, mostly answered with 429); the bulk script gets colors,
+// sizes AND price for the whole catalog in a single call. Kept only for
+// repairing an individual style.
+//
 // Resumable, rate-limited prices backfill. Re-run safely — it only
 // touches products whose base_price is 0/null and uses the same throttle
 // + retry pattern as backfill-sizes.js. The S&S /styles/ endpoint
