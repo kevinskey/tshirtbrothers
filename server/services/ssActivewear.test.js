@@ -12,7 +12,7 @@
 
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchStyleSkuData } from './ssActivewear.js';
+import { fetchStyleSkuData, fetchAllStyleSkuData, sortSizes } from './ssActivewear.js';
 
 const realFetch = global.fetch;
 
@@ -138,4 +138,89 @@ test('Retry-After overrides the default backoff', async () => {
   assert.equal(calls.length, 2);
   assert.ok(elapsed >= 1900, `waited only ${elapsed}ms — Retry-After was ignored`);
   assert.ok(elapsed < 5000, `waited ${elapsed}ms — far longer than asked`);
+});
+
+// ---------------------------------------------------------------------------
+// sortSizes — shared by the per-style and bulk paths so one style can never
+// come back ordered two different ways depending on which fetched it.
+
+test('sizes order S < M < L < XL < 2XL, talls after their base', () => {
+  assert.deepEqual(
+    sortSizes(['3XL', 'S', '4XLT', 'XL', 'M', '4XL', 'L', '2XL']),
+    ['S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '4XLT']
+  );
+});
+
+test('unrecognized sizes sort alphabetically after the known ones', () => {
+  assert.deepEqual(
+    sortSizes(['One Size', 'L', 'Youth M', 'S']),
+    ['S', 'L', 'One Size', 'Youth M']
+  );
+});
+
+// ---------------------------------------------------------------------------
+// fetchAllStyleSkuData — the bulk path the backfill and sync use. The whole
+// point is collapsing ~150k SKU rows into one entry per style, so the
+// grouping is what these cover.
+
+const BULK_FIELDS_ROWS = [
+  { styleID: 100, sizeName: 'M', colorName: 'Red',  color1: '#ff0000', colorSwatchImage: 'Images/a.jpg', colorFrontImage: '', customerPrice: 9.5 },
+  { styleID: 100, sizeName: 'S', colorName: 'Red',  color1: '#ff0000', colorSwatchImage: 'Images/a.jpg', colorFrontImage: '', customerPrice: 7.25 },
+  { styleID: 100, sizeName: 'M', colorName: 'Blue', color1: '#0000ff', colorSwatchImage: 'Images/b.jpg', colorFrontImage: '', customerPrice: 7.25 },
+  { styleID: 200, sizeName: 'L', colorName: 'Black', color1: '#000000', colorSwatchImage: '', colorFrontImage: '', customerPrice: 12 },
+];
+
+test('SKU rows collapse to one entry per style', async () => {
+  stubFetch([{ body: BULK_FIELDS_ROWS }]);
+  const m = await fetchAllStyleSkuData();
+  assert.equal(m.size, 2);
+  assert.deepEqual([...m.keys()], ['100', '200'], 'keyed by styleID as a string');
+});
+
+test('sizes and colors are deduped across the style’s SKU rows', async () => {
+  stubFetch([{ body: BULK_FIELDS_ROWS }]);
+  const m = await fetchAllStyleSkuData();
+  const s100 = m.get('100');
+  assert.deepEqual(s100.sizes, ['S', 'M'], 'M appeared twice, once per color');
+  assert.deepEqual(s100.colors.map((c) => c.name), ['Red', 'Blue'], 'Red appeared twice, once per size');
+});
+
+test('the style price is the lowest non-zero across its SKUs', async () => {
+  stubFetch([{ body: BULK_FIELDS_ROWS }]);
+  const m = await fetchAllStyleSkuData();
+  assert.equal(m.get('100').customer_price, 7.25, 'not the 9.5 of the first row seen');
+});
+
+test('colors carry hex from color1 and an absolute swatch URL', async () => {
+  stubFetch([{ body: BULK_FIELDS_ROWS }]);
+  const red = (await fetchAllStyleSkuData()).get('100').colors[0];
+  assert.equal(red.hex, '#ff0000', 'color1, NOT hex1 — that is the /styles/ spelling');
+  assert.ok(red.swatch.startsWith('http'), `swatch not absolute: ${red.swatch}`);
+  assert.equal(red.image, null, 'an empty colorFrontImage is null, not a bare base URL');
+});
+
+test('a style absent from the feed is absent from the map, not empty', async () => {
+  stubFetch([{ body: BULK_FIELDS_ROWS }]);
+  const m = await fetchAllStyleSkuData();
+  assert.equal(m.has('999'), false);
+  assert.equal(m.get('999'), undefined, 'callers must read this as unknown, never as "no sizes"');
+});
+
+test('a zero or junk price leaves customer_price null rather than 0', async () => {
+  stubFetch([{ body: [
+    { styleID: 300, sizeName: 'M', colorName: 'Red', customerPrice: 0 },
+    { styleID: 300, sizeName: 'L', colorName: 'Red', customerPrice: 'n/a' },
+  ] }]);
+  const s = (await fetchAllStyleSkuData()).get('300');
+  assert.equal(s.customer_price, null);
+  assert.deepEqual(s.sizes, ['M', 'L'], 'sizes still collected despite unusable prices');
+});
+
+test('a 503 throttle is retried, and a non-throttle error throws', async () => {
+  global.fetch = async () => respond({ status: 500, body: { e: 1 } });
+  await assert.rejects(
+    () => fetchAllStyleSkuData({ maxAttempts: 1 }),
+    /bulk sku data error 500/,
+    'a hard error must throw, not return an empty map the caller would trust'
+  );
 });

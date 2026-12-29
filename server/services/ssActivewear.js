@@ -2,6 +2,23 @@
 // The /products/ endpoint returns 500MB+ of individual SKUs, so we avoid it.
 const STYLES_URL = 'https://api.ssactivewear.com/v2/styles/';
 
+// Sort: numeric/alpha sizes first (S, M, L, XL, 2XL, 3XL, …), tall
+// variants right after their base (4XL, 4XLT), then anything else
+// alphabetically. Shared so the per-style and bulk paths can never drift
+// into ordering the same style's sizes differently.
+const SIZE_ORDER = ['XS','S','M','L','XL','2XL','3XL','4XL','4XLT','5XL','5XLT','6XL','6XLT','7XL'];
+
+export function sortSizes(names) {
+  return [...names].sort((a, b) => {
+    const ai = SIZE_ORDER.indexOf(a.toUpperCase());
+    const bi = SIZE_ORDER.indexOf(b.toUpperCase());
+    if (ai !== -1 && bi !== -1) return ai - bi;
+    if (ai !== -1) return -1;
+    if (bi !== -1) return 1;
+    return a.localeCompare(b);
+  });
+}
+
 function getCredentials() {
   const accountNumber = process.env.SS_ACCOUNT_NUMBER;
   const apiKey = process.env.SS_API_KEY;
@@ -66,50 +83,34 @@ export async function fetchStyleSizes(styleId) {
     const sz = (p.sizeName || '').trim();
     if (sz) seen.add(sz);
   }
-  // Sort: numeric/alpha sizes first (S, M, L, XL, 2XL, 3XL, …), tall
-  // variants right after their base (4XL, 4XLT), then anything else.
-  const ORDER = ['XS','S','M','L','XL','2XL','3XL','4XL','4XLT','5XL','5XLT','6XL','6XLT','7XL'];
-  return [...seen].sort((a, b) => {
-    const ai = ORDER.indexOf(a.toUpperCase());
-    const bi = ORDER.indexOf(b.toUpperCase());
-    if (ai !== -1 && bi !== -1) return ai - bi;
-    if (ai !== -1) return -1;
-    if (bi !== -1) return 1;
-    return a.localeCompare(b);
-  });
+  return sortSizes(seen);
 }
 
-// Fetch sizes + customerPrice in one round trip. The /styles/ endpoint
-// doesn't include pricing, so the sync hits /products/?styleid=X — and
-// since we're already paying for that call to get sizes, we may as well
-// grab the price too. Returns { sizes, customer_price } where
-// customer_price is the price of the first SKU (typically all sizes
-// within a style share the same price; upcharges for 2XL+ are not
-// modeled here yet). customer_price is null when not returned.
-// Bulk price fetch: ONE call to /v2/products/ returns every SKU with its
-// styleID + customerPrice, so we can set wholesale for the whole catalog
-// at once instead of 6,000+ per-style calls (which S&S rate-limits — the
-// old sync only filled ~230 of 6,191). Returns Map<styleID string, min
-// non-zero customerPrice>.
-export async function fetchAllStylePrices({ maxAttempts = 6 } = {}) {
+// One unfiltered call to /v2/products/, narrowed by `fields`. S&S throttles
+// this endpoint to roughly once per window and answers 503 with the next
+// allowed time, so wait for it (capped) and retry rather than failing the
+// whole backfill. Shared by every bulk reader of the endpoint — the throttle
+// is a property of the endpoint, not of what you asked it for.
+async function fetchBulkProducts(fields, label, { maxAttempts = 6 } = {}) {
   const credentials = getCredentials();
-  // S&S throttles the unfiltered Get Products call to roughly once per
-  // window and returns 503 with the next-allowed time. Wait for that
-  // time (capped) and retry rather than failing the whole backfill.
-  let data = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const response = await fetch(
-      'https://api.ssactivewear.com/v2/products/?fields=styleID,customerPrice',
+      `https://api.ssactivewear.com/v2/products/?fields=${fields}`,
       {
         headers: { Authorization: `Basic ${credentials}`, Accept: 'application/json' },
-        signal: AbortSignal.timeout(120000),
+        // The sku-data payload is ~37MB/150k rows and takes ~35s on a good
+        // day, so this is generous on purpose.
+        signal: AbortSignal.timeout(180000),
       }
     );
-    if (response.ok) { data = await response.json().catch(() => []); break; }
+    if (response.ok) {
+      const data = await response.json().catch(() => []);
+      return Array.isArray(data) ? data : [];
+    }
     const text = await response.text().catch(() => '');
     const throttled = response.status === 503 && /RateLimit|throttl/i.test(text);
     if (!throttled || attempt === maxAttempts) {
-      throw new Error(`S&S bulk price error ${response.status}: ${text.slice(0, 200)}`);
+      throw new Error(`S&S ${label} error ${response.status}: ${text.slice(0, 200)}`);
     }
     // S&S's "again at <time>" has no timezone and the server runs UTC, so
     // the parsed delta is unreliable — use a flat 90s window (the throttle
@@ -121,11 +122,19 @@ export async function fetchAllStylePrices({ maxAttempts = 6 } = {}) {
       const until = Date.parse(m[1].trim());
       if (Number.isFinite(until)) waitMs = Math.min(240000, Math.max(waitMs, until - Date.now() + 3000));
     }
-    console.log(`[ss] bulk prices throttled (attempt ${attempt}/${maxAttempts}) — waiting ${Math.round(waitMs/1000)}s`);
+    console.log(`[ss] ${label} throttled (attempt ${attempt}/${maxAttempts}) — waiting ${Math.round(waitMs/1000)}s`);
     await new Promise((r) => setTimeout(r, waitMs));
   }
-  if (data == null) throw new Error('S&S bulk price error: no data after retries');
-  const items = Array.isArray(data) ? data : [];
+  throw new Error(`S&S ${label} error: no data after retries`);
+}
+
+// Bulk price fetch: ONE call to /v2/products/ returns every SKU with its
+// styleID + customerPrice, so we can set wholesale for the whole catalog
+// at once instead of 6,000+ per-style calls (which S&S rate-limits — the
+// old sync only filled ~230 of 6,191). Returns Map<styleID string, min
+// non-zero customerPrice>.
+export async function fetchAllStylePrices({ maxAttempts = 6 } = {}) {
+  const items = await fetchBulkProducts('styleID,customerPrice', 'bulk prices', { maxAttempts });
   const byStyle = new Map();
   for (const it of items) {
     const id = String(it.styleID ?? '');
@@ -133,6 +142,73 @@ export async function fetchAllStylePrices({ maxAttempts = 6 } = {}) {
     if (!id || !Number.isFinite(price) || price <= 0) continue;
     const cur = byStyle.get(id);
     if (cur == null || price < cur) byStyle.set(id, price);
+  }
+  return byStyle;
+}
+
+// Bulk sizes + colors + price in ONE call, the same trick fetchAllStylePrices
+// uses, extended to the fields the per-style path was being throttled trying
+// to collect. ~150k SKU rows collapse to ~5000 styles.
+//
+// This is what the catalog sync should use: the per-style fetchStyleSkuData
+// loop needs ~6200 requests to learn the same thing, and S&S answers most of
+// them with 429 (19624 of them in one log), which is how colors and sizes
+// came to be blank on ~96% of the products table.
+//
+// Fewer styles come back here than exist in `products` — a style with no
+// active SKUs returns no rows at all. Those are absent from the Map, which
+// callers must treat as "unknown", never as "has no sizes".
+//
+// Returns Map<styleID string, { sizes, colors, customer_price }>, with colors
+// in fetchStyleColors' shape and sizes in sortSizes' order.
+export async function fetchAllStyleSkuData({ maxAttempts = 6 } = {}) {
+  const items = await fetchBulkProducts(
+    'styleID,sizeName,colorName,color1,colorSwatchImage,colorFrontImage,customerPrice',
+    'bulk sku data',
+    { maxAttempts }
+  );
+
+  const acc = new Map();
+  for (const it of items) {
+    const id = String(it.styleID ?? '');
+    if (!id) continue;
+    let e = acc.get(id);
+    if (!e) {
+      e = { sizes: new Set(), colors: new Map(), price: null };
+      acc.set(id, e);
+    }
+
+    const size = (it.sizeName || '').trim();
+    if (size) e.sizes.add(size);
+
+    // Dedupe by colorName so a style with N sizes × M colors collapses to
+    // the M swatch rows we actually want. NOTE: the hex on /products/ is
+    // color1, not the hex1 that /styles/ uses.
+    const color = (it.colorName || '').trim();
+    if (color && !e.colors.has(color)) {
+      e.colors.set(color, {
+        name: color,
+        hex: (it.color1 || '').trim() || null,
+        swatch: it.colorSwatchImage ? toFullImageUrl(it.colorSwatchImage) : null,
+        image: it.colorFrontImage ? toFullImageUrl(it.colorFrontImage) : null,
+      });
+    }
+
+    // Lowest non-zero price across SKUs, so the catalog shows the base
+    // size's price rather than an upcharged 2XL — matches fetchStyleSkuData.
+    const price = Number(it.customerPrice);
+    if (Number.isFinite(price) && price > 0 && (e.price == null || price < e.price)) {
+      e.price = price;
+    }
+  }
+
+  const byStyle = new Map();
+  for (const [id, e] of acc) {
+    byStyle.set(id, {
+      sizes: sortSizes(e.sizes),
+      colors: [...e.colors.values()],
+      customer_price: e.price,
+    });
   }
   return byStyle;
 }
@@ -201,15 +277,7 @@ export async function fetchStyleSkuData(styleId, { maxAttempts = 4 } = {}) {
     const sz = (p.sizeName || '').trim();
     if (sz) seen.add(sz);
   }
-  const ORDER = ['XS','S','M','L','XL','2XL','3XL','4XL','4XLT','5XL','5XLT','6XL','6XLT','7XL'];
-  const sizes = [...seen].sort((a, b) => {
-    const ai = ORDER.indexOf(a.toUpperCase());
-    const bi = ORDER.indexOf(b.toUpperCase());
-    if (ai !== -1 && bi !== -1) return ai - bi;
-    if (ai !== -1) return -1;
-    if (bi !== -1) return 1;
-    return a.localeCompare(b);
-  });
+  const sizes = sortSizes(seen);
 
   // Price: take the lowest non-zero customerPrice across SKUs so the
   // catalog reflects the base size's price, not an upcharged 2XL/3XL.
