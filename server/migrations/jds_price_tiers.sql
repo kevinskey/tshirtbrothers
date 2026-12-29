@@ -27,24 +27,37 @@ ALTER TABLE jds_products
 -- Guard the shape at the database rather than trusting every writer. A
 -- malformed ladder here would silently mis-price an order, and the row
 -- outlives whatever code wrote it.
+--
+-- The validation lives in a function because a CHECK constraint may not
+-- contain a subquery, and walking a JSONB array means jsonb_array_elements
+-- in a FROM clause. Postgres does allow a CHECK to call a function, so the
+-- subquery is legal once it is one level down. IMMUTABLE is honest here:
+-- the result depends on nothing but the argument.
+CREATE OR REPLACE FUNCTION jds_price_tiers_valid(t JSONB)
+  RETURNS BOOLEAN
+  LANGUAGE sql
+  IMMUTABLE
+AS $$
+  SELECT t IS NULL
+      OR (
+        jsonb_typeof(t) = 'array'
+        AND NOT EXISTS (
+          SELECT 1 FROM jsonb_array_elements(t) AS e
+          WHERE jsonb_typeof(e) <> 'object'
+             OR jsonb_typeof(e->'min_qty') <> 'number'
+             OR jsonb_typeof(e->'unit_price_cents') <> 'number'
+             OR (e->>'min_qty')::numeric < 1
+             OR (e->>'unit_price_cents')::numeric <= 0
+        )
+      );
+$$;
+
 ALTER TABLE jds_products
   DROP CONSTRAINT IF EXISTS jds_products_price_tiers_shape;
 
 ALTER TABLE jds_products
-  ADD CONSTRAINT jds_products_price_tiers_shape CHECK (
-    price_tiers IS NULL
-    OR (
-      jsonb_typeof(price_tiers) = 'array'
-      AND NOT EXISTS (
-        SELECT 1 FROM jsonb_array_elements(price_tiers) AS t
-        WHERE jsonb_typeof(t) <> 'object'
-           OR jsonb_typeof(t->'min_qty') <> 'number'
-           OR jsonb_typeof(t->'unit_price_cents') <> 'number'
-           OR (t->>'min_qty')::numeric < 1
-           OR (t->>'unit_price_cents')::numeric <= 0
-      )
-    )
-  );
+  ADD CONSTRAINT jds_products_price_tiers_shape
+  CHECK (jds_price_tiers_valid(price_tiers));
 
 COMMENT ON COLUMN jds_products.price_tiers IS
   'Quantity-break BLANK prices, [{min_qty, unit_price_cents}] ascending. '
