@@ -72,13 +72,15 @@ router.post('/sync-products', async (req, res, next) => {
     let nextIdx = 0;
     let sizesFilled = 0;
     let pricesFilled = 0;
+    let skuFetchFailed = 0;
     async function worker() {
       while (true) {
         const i = nextIdx++;
         if (i >= products.length) return;
         const p = products[i];
         try {
-          const { sizes, customer_price } = await fetchStyleSkuData(p.ss_id);
+          const { ok, sizes, customer_price } = await fetchStyleSkuData(p.ss_id);
+          if (!ok) skuFetchFailed++;
           if (sizes.length > 0) {
             p.sizes = sizes;
             sizesFilled++;
@@ -95,6 +97,12 @@ router.post('/sync-products', async (req, res, next) => {
     await Promise.all(Array.from({ length: CONCURRENCY }, worker));
     console.log(`Sizes backfilled for ${sizesFilled}/${products.length} styles`);
     console.log(`Prices backfilled for ${pricesFilled}/${products.length} styles`);
+    if (skuFetchFailed > 0) {
+      console.warn(
+        `[sync] S&S sku fetch failed for ${skuFetchFailed}/${products.length} styles ` +
+        `(mostly 429) — those keep their existing colors/sizes rather than being blanked`
+      );
+    }
 
     let upserted = 0;
     for (const product of products) {
@@ -107,8 +115,13 @@ router.post('/sync-products', async (req, res, next) => {
            category = EXCLUDED.category,
            style_number = EXCLUDED.style_number,
            base_price = COALESCE(EXCLUDED.base_price, products.base_price),
-           colors = EXCLUDED.colors,
-           sizes = EXCLUDED.sizes,
+           -- An empty array here means the per-style S&S call was throttled,
+           -- not that the style lost its colors/sizes: /styles/ doesn't
+           -- return either, so a 429 leaves them empty and this upsert used
+           -- to persist that over good data. Keep what we have instead.
+           -- (This is what wiped sizes on ~96% of the catalog.)
+           colors = CASE WHEN EXCLUDED.colors::text = '[]' THEN products.colors ELSE EXCLUDED.colors END,
+           sizes  = CASE WHEN EXCLUDED.sizes::text  = '[]' THEN products.sizes  ELSE EXCLUDED.sizes  END,
            image_url = EXCLUDED.image_url,
            back_image_url = EXCLUDED.back_image_url,
            specifications = EXCLUDED.specifications,
