@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { authenticate, adminOnly } from '../middleware/auth.js';
-import { fetchProducts, fetchStyleSizes, fetchStyleSkuData, fetchAllStylePrices } from '../services/ssActivewear.js';
+import { fetchProducts, fetchAllStylePrices, fetchAllStyleSkuData } from '../services/ssActivewear.js';
 import pool from '../db.js';
 import { resolveOrderMoney } from '../lib/orderMoney.js';
 
@@ -47,62 +47,62 @@ router.post('/sync-products', async (req, res, next) => {
     const products = result.products || [];
     console.log(`Syncing ${products.length} products...`);
 
-    // Wholesale for the WHOLE catalog in one call — the per-style loop below
-    // only rate-limited its way to ~230/6191 prices. Seed every product from
-    // the bulk map first; the loop just fills anything the bulk missed.
-    let bulkPrices = new Map();
+    // Colors, sizes and wholesale price for the WHOLE catalog in ONE call.
+    //
+    // This replaces a per-style loop over ~6200 styles at 3 in flight. S&S
+    // answered most of those with 429 (19624 in a single log), which filled
+    // only ~230/6191 prices and left colors and sizes blank on ~96% of the
+    // table. One unfiltered /products/ call returns the same information as
+    // ~150k SKU rows in ~37MB and takes about 35 seconds.
+    //
+    // Deliberately NOT also calling fetchAllStylePrices: it hits the same
+    // unfiltered endpoint, which S&S throttles to roughly one call per hour,
+    // so a second bulk call in the same sync would simply 503. The sku-data
+    // response already carries customerPrice, making the price call redundant.
+    let bulkSku = new Map();
+    let bulkError = null;
     try {
-      bulkPrices = await fetchAllStylePrices();
-      console.log(`[sync] bulk prices for ${bulkPrices.size} styles`);
-      for (const p of products) {
-        const bp = bulkPrices.get(String(p.ss_id));
-        if (bp != null) p.base_price = bp;
-      }
+      bulkSku = await fetchAllStyleSkuData();
+      console.log(`[sync] bulk sku data for ${bulkSku.size} styles`);
     } catch (err) {
-      console.error('[sync] bulk price fetch failed, falling back to per-style:', err.message);
+      bulkError = err.message;
+      // No per-style fallback on purpose — that is the 6200-request path this
+      // replaced. The upsert below keeps existing colors/sizes when the
+      // incoming arrays are empty, so a failed fetch costs this sync's
+      // freshness and nothing already stored.
+      console.error(`[sync] bulk sku fetch failed, keeping stored colors/sizes: ${err.message}`);
     }
 
-    // Backfill sizes + price per-style with bounded concurrency. S&S
-    // rate-limits aggressively if you go too parallel — 3 in flight is
-    // the sweet spot we've found that keeps the sync moving without
-    // 429s. The /styles/ endpoint doesn't include pricing, so we hit
-    // /products/?styleid=X to get both sizes and customerPrice in one
-    // call (cheaper than two separate API calls per style).
-    const CONCURRENCY = 3;
-    let nextIdx = 0;
     let sizesFilled = 0;
+    let colorsFilled = 0;
     let pricesFilled = 0;
-    let skuFetchFailed = 0;
-    async function worker() {
-      while (true) {
-        const i = nextIdx++;
-        if (i >= products.length) return;
-        const p = products[i];
-        try {
-          const { ok, sizes, customer_price } = await fetchStyleSkuData(p.ss_id);
-          if (!ok) skuFetchFailed++;
-          if (sizes.length > 0) {
-            p.sizes = sizes;
-            sizesFilled++;
-          }
-          if (customer_price != null && customer_price > 0 && p.base_price == null) {
-            p.base_price = customer_price;
-            pricesFilled++;
-          }
-        } catch (err) {
-          console.error(`[sync] sku data fetch failed for style ${p.ss_id}:`, err.message);
-        }
+    let notInFeed = 0;
+    for (const p of products) {
+      const sku = bulkSku.get(String(p.ss_id));
+      // Absent from the feed means the style has no active SKUs — unknown,
+      // not empty. Leave it entirely alone.
+      if (!sku) { notInFeed++; continue; }
+
+      if (sku.sizes.length > 0) {
+        p.sizes = sku.sizes;
+        sizesFilled++;
+      }
+      // Only when /styles/ gave us nothing: its styleColors shape is
+      // {name,hex,image} against the SKU feed's richer {name,hex,swatch,image},
+      // and overwriting a populated list would churn rows for no gain.
+      if (sku.colors.length > 0 && !(p.colors || []).length) {
+        p.colors = sku.colors;
+        colorsFilled++;
+      }
+      if (sku.customer_price != null && sku.customer_price > 0 && p.base_price == null) {
+        p.base_price = sku.customer_price;
+        pricesFilled++;
       }
     }
-    await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-    console.log(`Sizes backfilled for ${sizesFilled}/${products.length} styles`);
-    console.log(`Prices backfilled for ${pricesFilled}/${products.length} styles`);
-    if (skuFetchFailed > 0) {
-      console.warn(
-        `[sync] S&S sku fetch failed for ${skuFetchFailed}/${products.length} styles ` +
-        `(mostly 429) — those keep their existing colors/sizes rather than being blanked`
-      );
-    }
+    console.log(
+      `[sync] from bulk feed: sizes=${sizesFilled} colors=${colorsFilled} ` +
+      `prices=${pricesFilled} of ${products.length} (not in feed: ${notInFeed})`
+    );
 
     let upserted = 0;
     for (const product of products) {
@@ -115,11 +115,13 @@ router.post('/sync-products', async (req, res, next) => {
            category = EXCLUDED.category,
            style_number = EXCLUDED.style_number,
            base_price = COALESCE(EXCLUDED.base_price, products.base_price),
-           -- An empty array here means the per-style S&S call was throttled,
-           -- not that the style lost its colors/sizes: /styles/ doesn't
-           -- return either, so a 429 leaves them empty and this upsert used
-           -- to persist that over good data. Keep what we have instead.
-           -- (This is what wiped sizes on ~96% of the catalog.)
+           -- An empty array here means S&S told us nothing about this style,
+           -- not that the style lost its colors/sizes: /styles/ returns
+           -- neither, so a throttled or failed SKU fetch leaves them empty
+           -- and this upsert used to persist that over good data — which is
+           -- what wiped sizes on ~96% of the catalog. Keep what we have.
+           -- Still load-bearing now that the fetch is bulk: one failed call
+           -- would otherwise blank every style at once instead of a few.
            colors = CASE WHEN EXCLUDED.colors::text = '[]' THEN products.colors ELSE EXCLUDED.colors END,
            sizes  = CASE WHEN EXCLUDED.sizes::text  = '[]' THEN products.sizes  ELSE EXCLUDED.sizes  END,
            image_url = EXCLUDED.image_url,
@@ -145,7 +147,17 @@ router.post('/sync-products', async (req, res, next) => {
       upserted++;
     }
 
-    res.json({ message: 'Product sync complete', upserted, sizesFilled, pricesFilled });
+    res.json({
+      message: 'Product sync complete',
+      upserted,
+      sizesFilled,
+      colorsFilled,
+      pricesFilled,
+      notInFeed,
+      // Surfaced so a throttled sync is visible to whoever clicked Sync,
+      // rather than looking like a success that filled nothing.
+      ...(bulkError ? { bulkFetchError: bulkError } : {}),
+    });
   } catch (err) {
     next(err);
   }
