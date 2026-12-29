@@ -137,19 +137,61 @@ export async function fetchAllStylePrices({ maxAttempts = 6 } = {}) {
   return byStyle;
 }
 
-export async function fetchStyleSkuData(styleId) {
+// Returns { ok, sizes, customer_price }. `ok` distinguishes "S&S answered
+// and this style genuinely has no sizes" from "we never got an answer" —
+// without it a throttled call looks identical to an empty style, and the
+// catalog sync will happily persist the emptiness over good data.
+//
+// 429 is the common failure here: the sync calls this once per style for
+// ~6200 styles, so it trips the per-window quota regularly. Retries use a
+// short exponential backoff rather than the bulk call's 90s window, since
+// a 90s sleep per style would stall the sync for days.
+export async function fetchStyleSkuData(styleId, { maxAttempts = 4 } = {}) {
   const credentials = getCredentials();
-  const response = await fetch(
-    `https://api.ssactivewear.com/v2/products/?styleid=${styleId}&fields=sizeName,customerPrice`,
-    {
-      headers: { Authorization: `Basic ${credentials}`, Accept: 'application/json' },
-      signal: AbortSignal.timeout(20000),
+  const failed = { ok: false, sizes: [], customer_price: null };
+
+  let response = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      response = await fetch(
+        `https://api.ssactivewear.com/v2/products/?styleid=${styleId}&fields=sizeName,customerPrice`,
+        {
+          headers: { Authorization: `Basic ${credentials}`, Accept: 'application/json' },
+          signal: AbortSignal.timeout(20000),
+        }
+      );
+    } catch (err) {
+      if (attempt === maxAttempts) {
+        console.error(`[fetchStyleSkuData] style ${styleId}: ${err.message} after ${attempt} attempts`);
+        return failed;
+      }
+      await new Promise((r) => setTimeout(r, 1000 * 2 ** (attempt - 1)));
+      continue;
     }
-  );
-  if (!response.ok) {
-    console.error(`[fetchStyleSkuData] style ${styleId}: HTTP ${response.status}`);
-    return { sizes: [], customer_price: null };
+
+    if (response.ok) break;
+
+    const retryable = response.status === 429 || response.status === 503;
+    if (!retryable || attempt === maxAttempts) {
+      console.error(
+        `[fetchStyleSkuData] style ${styleId}: HTTP ${response.status}` +
+        (retryable ? ` after ${attempt} attempts` : '')
+      );
+      return failed;
+    }
+
+    // Honor Retry-After when S&S sends one (seconds or HTTP-date), else
+    // back off 1s, 2s, 4s. Capped so one hot style can't park a worker.
+    let waitMs = 1000 * 2 ** (attempt - 1);
+    const retryAfter = response.headers.get('retry-after');
+    if (retryAfter) {
+      const secs = Number(retryAfter);
+      const ms = Number.isFinite(secs) ? secs * 1000 : Date.parse(retryAfter) - Date.now();
+      if (Number.isFinite(ms) && ms > 0) waitMs = Math.min(30000, Math.max(waitMs, ms));
+    }
+    await new Promise((r) => setTimeout(r, waitMs));
   }
+
   const data = await response.json().catch(() => []);
   const items = Array.isArray(data) ? data : [];
 
@@ -176,7 +218,7 @@ export async function fetchStyleSkuData(styleId) {
     .filter((n) => Number.isFinite(n) && n > 0);
   const customer_price = prices.length ? Math.min(...prices) : null;
 
-  return { sizes, customer_price };
+  return { ok: true, sizes, customer_price };
 }
 
 // Fetch the unique color list for a style. Each SKU on /v2/products/ has
