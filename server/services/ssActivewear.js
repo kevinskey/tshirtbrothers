@@ -91,7 +91,49 @@ export async function fetchStyleSizes(styleId) {
 // allowed time, so wait for it (capped) and retry rather than failing the
 // whole backfill. Shared by every bulk reader of the endpoint — the throttle
 // is a property of the endpoint, not of what you asked it for.
-async function fetchBulkProducts(fields, label, { maxAttempts = 6 } = {}) {
+// Read wall-clock components as being in `timeZone` and return epoch ms.
+// Date.parse would read them in whatever zone the box happens to run in,
+// which is how a Central timestamp lands 6 hours off on a UTC droplet. Two
+// passes converge because the offset we correct by is itself evaluated at
+// the corrected instant (the second pass only matters within an hour of a
+// DST boundary).
+function wallClockToEpoch(y, mo, d, h, mi, s, timeZone) {
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone, hour12: false,
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+  const target = Date.UTC(y, mo - 1, d, h, mi, s);
+  let ts = target;
+  for (let pass = 0; pass < 2; pass++) {
+    const p = Object.fromEntries(
+      fmt.formatToParts(new Date(ts))
+        .filter((x) => x.type !== 'literal')
+        .map((x) => [x.type, Number(x.value)])
+    );
+    const seenAsUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second);
+    const next = target - (seenAsUtc - ts);
+    if (next === ts) break;
+    ts = next;
+  }
+  return ts;
+}
+
+// S&S reports the next allowed time as bare wall clock in ITS timezone
+// ("again at 12/29/2026 7:22:06 AM" — Central, no offset). Parsed naively on
+// a UTC box that lands 6 hours early, i.e. in the PAST, and the caller then
+// concludes the window has already reopened and retries straight into
+// another 503. The zone is therefore explicit rather than inferred.
+export function parseThrottleReset(text, now = Date.now(), timeZone = 'America/Chicago') {
+  const m = text.match(/again at\s+(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})\s*([AP])M/i);
+  if (!m) return null;
+  const [, mo, d, y, hh, mi, ss, ap] = m;
+  const h = (Number(hh) % 12) + (ap.toUpperCase() === 'P' ? 12 : 0);
+  const until = wallClockToEpoch(Number(y), Number(mo), Number(d), h, Number(mi), Number(ss), timeZone);
+  return until > now ? until : null;
+}
+
+async function fetchBulkProducts(fields, label, { maxAttempts = 6, maxWaitMs = 600000 } = {}) {
   const credentials = getCredentials();
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const response = await fetch(
@@ -112,15 +154,17 @@ async function fetchBulkProducts(fields, label, { maxAttempts = 6 } = {}) {
     if (!throttled || attempt === maxAttempts) {
       throw new Error(`S&S ${label} error ${response.status}: ${text.slice(0, 200)}`);
     }
-    // S&S's "again at <time>" has no timezone and the server runs UTC, so
-    // the parsed delta is unreliable — use a flat 90s window (the throttle
-    // resets on that order) and only honor a parsed time if it asks for
-    // MORE than that.
-    let waitMs = 90000;
-    const m = text.match(/again at ([^."]+)/);
-    if (m) {
-      const until = Date.parse(m[1].trim());
-      if (Number.isFinite(until)) waitMs = Math.min(240000, Math.max(waitMs, until - Date.now() + 3000));
+    // The unfiltered window is hourly, so a reset can be the better part of
+    // an hour out. Sleeping that long inside a retry is worse than saying so
+    // and letting the caller come back — a 40-minute silent sleep looks like
+    // a hang, and a cron re-run costs nothing.
+    const until = parseThrottleReset(text);
+    const waitMs = until ? until - Date.now() + 3000 : 90000;
+    if (waitMs > maxWaitMs) {
+      throw new Error(
+        `S&S ${label} throttled until ${new Date(until).toISOString()} ` +
+        `(${Math.round(waitMs / 60000)} min away) — re-run then`
+      );
     }
     console.log(`[ss] ${label} throttled (attempt ${attempt}/${maxAttempts}) — waiting ${Math.round(waitMs/1000)}s`);
     await new Promise((r) => setTimeout(r, waitMs));
