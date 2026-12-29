@@ -242,7 +242,7 @@ test('a clean quote states the per-shirt price and the total', () => {
 // Both of these come from the first production sweep (2026-12-28), which
 // drafted $51.80 for a customer forwarding back our own $72.52 quote.
 
-import { rushDaysFor, referencesExistingQuote } from './quoteAgent.js';
+import { rushDaysFor, referencesExistingQuote, deadlineIsSuspect } from './quoteAgent.js';
 
 const NOW = new Date('2026-12-28T12:00:00Z');
 
@@ -260,10 +260,13 @@ test('a comfortable deadline is not a rush job', () => {
   assert.equal(rushDaysFor('2027-03-01', TABLES, NOW), 0);
 });
 
-test('a past-due date clamps to the full ladder instead of discounting', () => {
-  // The bug this guards: daysOut negative => standard - daysOut > standard,
-  // and an unclamped value would have scaled the surcharge without limit.
-  assert.equal(rushDaysFor('2026-12-01', TABLES, NOW), 10);
+test('a past-due date never scales the surcharge without limit', () => {
+  // Originally this clamped to the full ladder (10). That turned out to be
+  // the WRONG call: a past date is nearly always a misread, and clamping
+  // applied the same-day premium to it. It now prices as non-rush and says
+  // so — see the wrong-year tests at the end of this file.
+  assert.equal(rushDaysFor('2026-12-01', TABLES, NOW), 0);
+  // Today itself is not past-due, so the ladder still clamps at standard.
   assert.equal(rushDaysFor('2026-12-28', TABLES, NOW), 10);
 });
 
@@ -300,4 +303,41 @@ test('a follow-up on an existing quote is sent to review, never re-priced', () =
   assert.match(fit.reason, /already sent/);
   // The reason has to say WHY there's no number, or it reads as a failure.
   assert.match(fit.reason, /undercut/);
+});
+
+// ── the wrong-year trap (found on the 2026-12-29 production sweep) ────────
+//
+// The model resolved "by Thursday, Dec 31" to 2025-12-31 and "for Friday" to
+// 2025-11-20. Both are in the past, which clamped the rush ladder to its
+// maximum and tripped the SAME-DAY 75% premium — pricing one DTF shirt at
+// $45.33 instead of about $26. A misread date must never be the most
+// expensive reading.
+
+test('a past-due deadline is treated as a misread, not a max-rush job', () => {
+  assert.equal(deadlineIsSuspect('2025-12-31', NOW), true);
+  assert.equal(rushDaysFor('2025-12-31', TABLES, NOW), 0);
+  assert.equal(rushDaysFor('2025-11-20', TABLES, NOW), 0);
+});
+
+test('today and the near future are not suspect', () => {
+  assert.equal(deadlineIsSuspect('2026-12-28', NOW), false);
+  assert.equal(deadlineIsSuspect('2027-01-01', NOW), false);
+  assert.equal(deadlineIsSuspect(null, NOW), false);
+});
+
+test('a genuine near deadline still charges rush', () => {
+  assert.ok(rushDaysFor('2027-01-01', TABLES, NOW) > 0);
+});
+
+test('a past-due date is flagged in the assumptions, not priced silently', async () => {
+  const q = await priceRequest(req({
+    needed_by: '2025-12-31',
+    items: [{
+      quantity: 1, description: 'one dtf shirt', garment: 'T-shirt',
+      quality_tier: 'Standard', method: 'DTF', num_locations: 1, colors_per_location: 1,
+    }],
+  }), TABLES, NOW);
+  assert.ok(q.assumptions.some((a) => /in the past/.test(a)), 'must say the date looks wrong');
+  // (2.95 + 2.75) x 2 = 11.40 — no rush, and nowhere near the same-day price.
+  assert.equal(q.total, 11.4);
 });

@@ -101,8 +101,15 @@ export async function findCandidates({ lookbackDays = LOOKBACK_DAYS, limit = MAX
  * Reading the email
  * ------------------------------------------------------------------------- */
 
-function systemPrompt(options) {
-  return `You read email sent to a custom apparel shop (T-Shirt Brothers, Fairburn GA) and extract what was requested. You do NOT price anything and you do NOT decide whether the shop will take the job.
+function systemPrompt(options, today = new Date()) {
+  // WITHOUT TODAY'S DATE THE MODEL GUESSES THE YEAR. On the 2026-12-29 sweep
+  // it read "by Thursday, Dec 31" as 2025-12-31 and "for Friday" as
+  // 2025-11-20 — both in the past, which then clamped rushDaysFor() to the
+  // full ladder and tripped the SAME-DAY 75% premium. One DTF shirt priced
+  // at $45.33 instead of about $26.
+  return `Today is ${today.toISOString().slice(0, 10)}. Resolve every relative date ("Friday", "next week", "Dec 31") against that date, and never return a date in the past.
+
+You read email sent to a custom apparel shop (T-Shirt Brothers, Fairburn GA) and extract what was requested. You do NOT price anything and you do NOT decide whether the shop will take the job.
 
 Return ONLY a JSON object:
 {
@@ -137,7 +144,7 @@ Rules:
 - Vendor solicitations, marketing email, and job applications are NOT quote requests.`;
 }
 
-export async function readEmail(mail, options) {
+export async function readEmail(mail, options, now = new Date()) {
   const key = process.env.DEEPSEEK_API_KEY;
   if (!key) return null;
   const client = new OpenAI({ baseURL: 'https://api.deepseek.com', apiKey: key });
@@ -149,7 +156,7 @@ export async function readEmail(mail, options) {
     temperature: 0,
     response_format: { type: 'json_object' },
     messages: [
-      { role: 'system', content: systemPrompt(options) },
+      { role: 'system', content: systemPrompt(options, now) },
       {
         role: 'user',
         content: `From: ${mail.from_name || ''} <${mail.from_addr}>\n`
@@ -316,14 +323,27 @@ const DEFAULTS = {
  *
  * Calendar days, matching how the /quote wizard counts them.
  */
+/**
+ * A deadline already in the past is far more often a misread than a real
+ * request. Clamping it to the full ladder silently applies the same-day
+ * premium — the most expensive possible reading of a parsing error — so
+ * anything past due is treated as UNKNOWN and sent to a human instead.
+ */
+export function deadlineIsSuspect(neededBy, now = new Date()) {
+  if (!neededBy) return false;
+  const due = new Date(`${neededBy}T00:00:00Z`);
+  if (Number.isNaN(due.getTime())) return false;
+  return due.getTime() < now.getTime() - 86_400_000;
+}
+
 export function rushDaysFor(neededBy, tables, now = new Date()) {
   if (!neededBy) return 0;
   const due = new Date(`${neededBy}T00:00:00Z`);
   if (Number.isNaN(due.getTime())) return 0;
+  // Past due => don't price it at all; see deadlineIsSuspect.
+  if (deadlineIsSuspect(neededBy, now)) return 0;
   const standard = Number(tables.settings?.standard_turnaround) || 10;
   const daysOut = Math.ceil((due.getTime() - now.getTime()) / 86_400_000);
-  // Past-dated or same-day requests clamp at the full ladder rather than
-  // going negative (which would have DISCOUNTED an impossible deadline).
   return Math.max(0, Math.min(standard, standard - daysOut));
 }
 
@@ -332,6 +352,12 @@ export async function priceRequest(parsed, tables, now = new Date()) {
   const lines = [];
   const pooled = parsed.items.reduce((n, it) => n + (it.quantity || 0), 0);
   const rushDays = rushDaysFor(parsed.needed_by, tables, now);
+  if (deadlineIsSuspect(parsed.needed_by, now)) {
+    assumptions.push(
+      `The deadline reads as ${parsed.needed_by}, which is in the past — almost certainly a misread date. `
+      + 'Priced with NO rush charge; confirm the real date, because a genuine rush changes this number a lot.',
+    );
+  }
   if (rushDays > 0) {
     assumptions.push(
       `Priced as a rush job — ${rushDays} day(s) inside our standard turnaround, from the ${parsed.needed_by} date in the email.`,
