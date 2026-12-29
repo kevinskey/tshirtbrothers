@@ -12,7 +12,7 @@
 
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchStyleSkuData, fetchAllStyleSkuData, sortSizes } from './ssActivewear.js';
+import { fetchStyleSkuData, fetchAllStyleSkuData, sortSizes, parseThrottleReset } from './ssActivewear.js';
 
 const realFetch = global.fetch;
 
@@ -223,4 +223,46 @@ test('a 503 throttle is retried, and a non-throttle error throws', async () => {
     /bulk sku data error 500/,
     'a hard error must throw, not return an empty map the caller would trust'
   );
+});
+
+// ---------------------------------------------------------------------------
+// parseThrottleReset — S&S sends Central wall clock with no offset, so a UTC
+// box parses it 6h early and reads a future reset as already past. That is
+// what made a 42-minute throttle look like 90 seconds.
+
+test('the real 503 that broke the backfill resolves to the true reset', () => {
+  // Real response: S&S said 7:22:06 AM Central while the box read 12:40 UTC.
+  // Naive Date.parse gives 12:22:06Z — 19 min in the past.
+  const now = Date.parse('2026-12-29T12:40:43Z');
+  const got = parseThrottleReset(
+    'Your access to unfiltered Get Products is being throttled.  You can call the unfiltered message again at 12/29/2026 7:22:06 AM.',
+    now
+  );
+  assert.equal(new Date(got).toISOString(), '2026-12-29T13:22:06.000Z');
+  assert.ok(got > now, 'must land in the future or the caller will not wait at all');
+});
+
+test('the timestamp is read as Central regardless of the local zone', () => {
+  // 1:30 PM Central in December (CST, UTC-6) is 19:30Z — not 13:30Z, and not
+  // whatever the test machine's own offset would make of it.
+  const now = Date.parse('2026-12-29T13:00:00Z');
+  const got = parseThrottleReset('call the unfiltered message again at 12/29/2026 1:30:00 PM.', now);
+  assert.equal(new Date(got).toISOString(), '2026-12-29T19:30:00.000Z');
+});
+
+test('CDT is handled, not just CST — the offset is not hardcoded', () => {
+  // 1:30 PM Central in July is CDT (UTC-5), so 18:30Z.
+  const now = Date.parse('2026-07-15T12:00:00Z');
+  const got = parseThrottleReset('again at 7/15/2026 1:30:00 PM.', now);
+  assert.equal(new Date(got).toISOString(), '2026-07-15T18:30:00.000Z');
+});
+
+test('a reset already past yields null rather than a negative wait', () => {
+  const now = Date.parse('2026-12-29T23:00:00Z');
+  assert.equal(parseThrottleReset('again at 12/29/2026 7:22:06 AM.', now), null);
+});
+
+test('text without a reset time yields null so the caller can fall back', () => {
+  assert.equal(parseThrottleReset('throttled, try later'), null);
+  assert.equal(parseThrottleReset('again at not-a-date.'), null);
 });
