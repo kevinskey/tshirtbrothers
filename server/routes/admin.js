@@ -4,6 +4,7 @@ import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { authenticate, adminOnly } from '../middleware/auth.js';
 import { fetchProducts, fetchAllStylePrices, fetchAllStyleSkuData } from '../services/ssActivewear.js';
+import { applyFeedToStyle } from '../lib/catalogMerge.js';
 import pool from '../db.js';
 import { resolveOrderMoney } from '../lib/orderMoney.js';
 
@@ -83,21 +84,10 @@ router.post('/sync-products', async (req, res, next) => {
       // not empty. Leave it entirely alone.
       if (!sku) { notInFeed++; continue; }
 
-      if (sku.sizes.length > 0) {
-        p.sizes = sku.sizes;
-        sizesFilled++;
-      }
-      // Only when /styles/ gave us nothing: its styleColors shape is
-      // {name,hex,image} against the SKU feed's richer {name,hex,swatch,image},
-      // and overwriting a populated list would churn rows for no gain.
-      if (sku.colors.length > 0 && !(p.colors || []).length) {
-        p.colors = sku.colors;
-        colorsFilled++;
-      }
-      if (sku.customer_price != null && sku.customer_price > 0 && p.base_price == null) {
-        p.base_price = sku.customer_price;
-        pricesFilled++;
-      }
+      const filled = applyFeedToStyle(p, sku);
+      if (filled.sizes) sizesFilled++;
+      if (filled.colors) colorsFilled++;
+      if (filled.price) pricesFilled++;
     }
     console.log(
       `[sync] from bulk feed: sizes=${sizesFilled} colors=${colorsFilled} ` +
@@ -114,7 +104,12 @@ router.post('/sync-products', async (req, res, next) => {
            brand = EXCLUDED.brand,
            category = EXCLUDED.category,
            style_number = EXCLUDED.style_number,
-           base_price = COALESCE(EXCLUDED.base_price, products.base_price),
+           -- COALESCE alone was not enough: the incoming price is 0, never
+           -- NULL, when S&S did not supply one (parseFloat(... || 0)), so
+           -- COALESCE happily took the zero and wiped 4943 real prices.
+           -- Treat non-positive exactly like the empty arrays below.
+           base_price = CASE WHEN COALESCE(EXCLUDED.base_price, 0) > 0
+                             THEN EXCLUDED.base_price ELSE products.base_price END,
            -- An empty array here means S&S told us nothing about this style,
            -- not that the style lost its colors/sizes: /styles/ returns
            -- neither, so a throttled or failed SKU fetch leaves them empty
