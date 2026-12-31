@@ -9,11 +9,11 @@ import {
 import SendToVendorDialog, { type VendorSendPayload } from './SendToVendorDialog';
 import { logActivityOnce } from '@/lib/activity';
 import { BUSINESS } from '@/data/businessFacts';
-import { dtfWidths, sheetCents, sheetLabel, useDtfConfig } from '@/lib/dtfStorePricing';
+import { dtfWidths, preferredRoll, sheetCents, sheetLabel, useDtfConfig } from '@/lib/dtfStorePricing';
 import {
   PX_PER_FOOT, DISPLAY_SCALE, MAX_SHEET_LENGTH_FT, MIN_SHEET_LENGTH_FT,
   EDGE_PADDING_PX, EDGE_PADDING_IN, PRICING, GRID_COLOR_MINOR, GRID_LABEL_COLOR,
-  SHEET_WIDTH_OPTIONS_IN, DEFAULT_SHEET_WIDTH_IN, sheetWidthPx as widthToPx, normalizeSheetWidth,
+  SHEET_WIDTH_OPTIONS_IN, sheetWidthPx as widthToPx, normalizeSheetWidth, isSheetWidth,
   pxToInches, pxToFeet, inchesToPx, feetToPx,
   type PricingTier, type SheetWidthIn
 } from '@/lib/gangsheet/constants';
@@ -220,7 +220,10 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
   // the size/fit machinery (assigned below, after the functions exist).
   const updateDesignSizeRef = useRef<(designId: string, widthInches: number) => void>(() => {});
   const checkFitRef = useRef<() => void>(() => {});
-  const [pricingTier, setPricingTier] = useState<PricingTier>('standard');
+  const [pricingTier, setPricingTier] = useState<PricingTier>(() => {
+    const tier = mode === 'customer' && new URLSearchParams(window.location.search).get('tier');
+    return tier === 'hot_rush' ? 'hotRush' : tier === 'rush' ? 'rush' : 'standard';
+  });
   const [zoom, setZoom] = useState(1);
   // Gap between designs for auto-place/arrange. 0.1" was the hardcoded
   // default; Kevin wants room to widen it (cut lines, weeding room).
@@ -304,7 +307,9 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
      The store sells a 12", a 22" and a 34" roll. Width drives the canvas, the
      bin packer, every clamp, and the $/ft rate, so it lives here and
      everything below reads sheetWidthPx rather than a constant. */
-  const [sheetWidthIn, setSheetWidthIn] = useState<SheetWidthIn>(DEFAULT_SHEET_WIDTH_IN);
+  const [initialWidth] = useState(() => mode === 'customer' ? Number(new URLSearchParams(window.location.search).get('width')) : 0);
+  const [sheetWidthIn, setSheetWidthIn] = useState<SheetWidthIn>(normalizeSheetWidth(initialWidth));
+  const widthChosen = useRef(!!sheetId || mode !== 'customer' || isSheetWidth(initialWidth));
   const sheetWidthPx = widthToPx(sheetWidthIn);
 
   // The same live totals drive the builder, storefront and Stripe checkout.
@@ -319,8 +324,11 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
   useEffect(() => {
     if (!pricing) return;
     setConfigLimits({ minFt: pricing.min_ft, maxFt: pricing.max_ft });
-    setSheetWidthIn(w => dtfWidths(pricing).some(roll => roll.in === w) ? w : DEFAULT_SHEET_WIDTH_IN);
-  }, [pricing]);
+    if (!widthChosen.current && !sheetId) {
+      widthChosen.current = true;
+      setSheetWidthIn(normalizeSheetWidth(preferredRoll(pricing, pricing.min_ft, pricingTier === 'hotRush' ? 'hot_rush' : pricingTier)));
+    }
+  }, [pricing, sheetId, pricingTier]);
   useEffect(() => {
     // Recheck closures even if the tab returns before the query goes stale.
     const recheck = () => { if (document.visibilityState === 'visible') void refreshPricing(); };
@@ -438,9 +446,13 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
       const offY = t ? t.y * h : 0;
       const visW = t ? t.w * w : w;
       const visH = t ? t.h * h : h;
-      const sheetH = canvas.getHeight() / (canvas.getZoom() || 1);
+      // This handler is bound once. Read the live roll after any width
+      // change, including the first response from the pricing endpoint.
+      const scale = canvas.getZoom() || 1;
+      const sheetW = canvas.getWidth() / scale;
+      const sheetH = canvas.getHeight() / scale;
       const minLeft = EDGE_PADDING_PX - offX;
-      const maxLeft = sheetWidthPx - EDGE_PADDING_PX - visW - offX;
+      const maxLeft = sheetW - EDGE_PADDING_PX - visW - offX;
       const minTop = EDGE_PADDING_PX - offY;
       const maxTop = Math.max(minTop, sheetH - EDGE_PADDING_PX - visH - offY);
       const left = Math.min(Math.max(obj.left || 0, minLeft), Math.max(minLeft, maxLeft));
@@ -524,7 +536,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
     }
 
     // Vertical lines (1-inch intervals, subtle)
-    for (let inch = 1; inch < 22; inch++) {
+    for (let inch = 1; inch < sheetWidthIn; inch++) {
       const x = inch * 300;
       const line = new Line([x, 0, x, height], {
         stroke: GRID_COLOR_MINOR,
@@ -1512,6 +1524,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
   const billedFt = Math.max(configLimits.minFt, Math.ceil(sheetLengthFt));
   const tierKey = (tier: PricingTier) => tier === 'hotRush' ? 'hot_rush' : tier;
   const totalCents = sheetCents(currentRoll, billedFt, tierKey(pricingTier));
+  const reviewBeforeCheckout = totalCents === null || !pricing?.tiers[tierKey(pricingTier)].available;
   const totalCost = totalCents === null ? null : totalCents / 100;
   const totalLabel = priceError ? 'Price unavailable' : !pricing ? '—' : sheetLabel(currentRoll, billedFt, tierKey(pricingTier));
   const costPerDesign = designCount > 0 && totalCost !== null ? totalCost / designCount : null;
@@ -1921,6 +1934,13 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
       setCheckoutError('Refresh the page to load current sheet pricing.');
       return;
     }
+    // A manual price or unavailable turnaround needs the customer's
+    // attention before creating a file or starting the checkout handoff.
+    if (reviewBeforeCheckout) {
+      setActivePanel('pricing');
+      setMobilePanelOpen(true);
+      return;
+    }
     // I5: nothing to compose/checkout with an empty sheet.
     if (designs.length === 0) {
       setCheckoutError('Add at least one design first');
@@ -2304,6 +2324,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
 
   async function handleFileUpload(files: FileList | null) {
     if (!files) return;
+    if (files.length) widthChosen.current = true;
     for (const file of Array.from(files)) {
       // Read the authored DPI from the ORIGINAL bytes. trimTransparentPadding
       // below re-encodes through a <canvas>, which strips the PNG pHYs chunk /
@@ -2607,7 +2628,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
             className="hidden md:flex items-center gap-1 px-3 py-1.5 bg-green-600 text-white text-xs font-medium rounded-lg hover:bg-green-700 disabled:opacity-50"
           >
             <DollarSign className="w-3 h-3" />
-            {closedLabel ?? (checkingOut ? 'Preparing…' : priceError ? 'Refresh for pricing' : !pricing ? 'Loading current pricing…' : totalCost === null ? 'Review quote options' : 'Checkout this sheet')}
+            {closedLabel ?? (checkingOut ? 'Preparing…' : priceError ? 'Refresh for pricing' : !pricing ? 'Loading current pricing…' : reviewBeforeCheckout ? 'Review options' : 'Checkout this sheet')}
           </button>
         )}
       </header>
@@ -2908,7 +2929,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
                       picking it after laying designs out means a reflow.
                       Only rendered when there's an actual choice — one
                       roll on offer should read as a fact, not a control. */}
-                  {offeredWidths.length > 1 && (
+                  {(offeredWidths.length > 1 || (pricing && !currentRoll)) && (
                     <div>
                       <span className="text-xs text-gray-600">Width</span>
                       <div className={`mt-1 grid ${offeredWidths.length > 2 ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5`}>
@@ -2919,7 +2940,8 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
                             <button
                               key={w}
                               type="button"
-                              onClick={() => setSheetWidthIn(normalizeSheetWidth(w))}
+                              aria-pressed={active}
+                              onClick={() => { widthChosen.current = true; setSheetWidthIn(normalizeSheetWidth(w)); }}
                               className={`rounded-lg border px-2 py-1.5 text-center transition ${
                                 active
                                   ? 'border-orange-500 bg-orange-50 text-orange-700'
@@ -3317,14 +3339,23 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
             {/* Pricing Panel */}
             {activePanel === 'pricing' && (
               <div className="space-y-4">
-                <p className="text-xs font-semibold text-gray-500 uppercase">Sheet totals · {billedFt} ft</p>
+                <p className="text-xs font-semibold text-gray-500 uppercase">Sheet totals · {sheetWidthIn}″ × {billedFt} ft</p>
+                {mode === 'customer' && pricing && reviewBeforeCheckout && (
+                  <div role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+                    Confirm this sheet by phone or choose an available width and turnaround.
+                    <button className="mt-2 block font-semibold underline" onClick={() => setActivePanel('upload')}>Review sheet width</button>
+                  </div>
+                )}
 
                 <div className="space-y-2">
                   {(Object.keys(PRICING) as PricingTier[]).map((key) => {
                     const tier = PRICING[key];
+                    const manual = !!pricing && sheetCents(currentRoll, billedFt, tierKey(key)) === null;
                     return (
                       <button key={key} onClick={() => setPricingTier(key)}
-                        className={`w-full text-left p-3 rounded-xl border-2 transition ${
+                        aria-pressed={pricingTier === key}
+                        disabled={mode === 'customer' && (manual || !pricing?.tiers[tierKey(key)].available)}
+                        className={`w-full text-left p-3 rounded-xl border-2 transition disabled:opacity-60 disabled:cursor-not-allowed ${
                           pricingTier === key ? 'border-orange-500 bg-orange-50' : 'border-gray-200 hover:border-gray-300'
                         }`}>
                         <div className="flex justify-between items-center">
@@ -3333,13 +3364,13 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
                             {currentRoll ? sheetLabel(currentRoll, billedFt, tierKey(key)) : '—'}
                           </span>
                         </div>
-                        <p className="text-[10px] text-gray-500 mt-0.5">{pricing?.tiers[tierKey(key)].reason ?? pricing?.promises[tierKey(key)] ?? tier.desc}</p>
+                        <p className="text-[10px] text-gray-500 mt-0.5">{manual ? 'Confirm by phone' : pricing?.tiers[tierKey(key)].reason ?? pricing?.promises[tierKey(key)] ?? tier.desc}</p>
                       </button>
                     );
                   })}
                 </div>
 
-                {pricing && totalCost === null && (
+                {pricing && reviewBeforeCheckout && (
                   <a href={`tel:${BUSINESS.phoneE164}`} className="block text-sm font-semibold text-orange-700 underline">
                     Call {BUSINESS.phone} for a quote
                   </a>
@@ -3461,7 +3492,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
             disabled={checkingOut || exporting || !pricing || priceError || !!closedLabel}
             className="px-3 py-2 bg-green-600 text-white text-xs font-medium rounded-lg whitespace-nowrap flex-shrink-0 disabled:opacity-50"
           >
-            {closedLabel ? 'Closed' : checkingOut ? '...' : priceError ? 'Refresh' : !pricing ? 'Loading…' : totalCost === null ? 'Options' : 'Checkout'}
+            {closedLabel ? 'Closed' : checkingOut ? '...' : priceError ? 'Refresh' : !pricing ? 'Loading…' : reviewBeforeCheckout ? 'Options' : 'Checkout'}
           </button>
         ) : null}
         {/* No Export on the mobile bar in either mode: full-res client-side

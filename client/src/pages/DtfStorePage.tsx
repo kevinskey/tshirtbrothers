@@ -12,7 +12,7 @@ import Seo from '@/components/Seo';
 
 import { BUSINESS } from '@/data/businessFacts';
 import {
-  dtfWidths, sheetCents, sheetLabel, startingSheet, useDtfConfig,
+  dtfWidths, preferredRoll, quoteOnly, sheetCents, sheetLabel, startingSheet, useDtfConfig,
   type TierKey,
 } from '@/lib/dtfStorePricing';
 
@@ -224,8 +224,8 @@ export default function DtfStorePage() {
   const requestedFt = Number(searchParams.get('feet'));
 
   const { data: config, isLoading: configLoading, isError: configError } = useDtfConfig();
-  const [previewWidth, setPreviewWidth] = useState(() =>
-    ROLL_WIDTHS_IN.some(w => w === requestedWidth) ? requestedWidth : 22,
+  const [previewWidth, setPreviewWidth] = useState<number | null>(() =>
+    ROLL_WIDTHS_IN.some(w => w === requestedWidth) ? requestedWidth : null,
   );
 
   // Length + tier default once config resolves — null sentinels gate the
@@ -250,6 +250,12 @@ export default function DtfStorePage() {
       if (stash) return clamp(Math.ceil(stash.height_px / 3600), config.min_ft, config.max_ft);
       if (Number.isInteger(requestedFt) && requestedFt >= config.min_ft && requestedFt <= config.max_ft) return requestedFt;
       return clamp(5, config.min_ft, config.max_ft);
+    });
+    setPreviewWidth(prev => {
+      if (prev !== null) return prev;
+      const ft = Number.isInteger(requestedFt) && requestedFt >= config.min_ft && requestedFt <= config.max_ft
+        ? requestedFt : clamp(5, config.min_ft, config.max_ft);
+      return preferredRoll(config, ft, TIER_ORDER.find(t => t === requestedTier));
     });
     setTier((prev) => {
       if (prev !== null) return prev;
@@ -430,8 +436,9 @@ export default function DtfStorePage() {
   const widthOptions = dtfWidths(config);
   const widthIn = uploadedFile
     ? (uploadedFile.width_in ?? rollFromWidthPx(uploadedFile.width_px))
-    : (widthOptions.some(w => w.in === previewWidth) ? previewWidth : 22);
+    : previewWidth ?? 22;
   const activeWidth = widthOptions.find(w => w.in === widthIn);
+  const needsQuote = !!lengthFt && TIER_ORDER.every(t => sheetCents(activeWidth, lengthFt, t) === null);
   const lineTotalCents = lengthFt && tier ? sheetCents(activeWidth, lengthFt, tier) : null;
   const shippingCents = delivery === 'ship' ? (config?.shipping_flat_cents ?? 0) : 0;
   const totalCents = lineTotalCents === null ? null : lineTotalCents + shippingCents;
@@ -472,8 +479,9 @@ export default function DtfStorePage() {
   ].filter(Boolean) as string[];
 
   const heroPrice = startingSheet(config);
-  const heroWidths = (widthOptions.length ? widthOptions.map((w) => w.in) : [22])
-    .join(', ').replace(/, ([^,]*)$/, ' or $1');
+  const heroWidths = widthOptions.filter(w => !quoteOnly(w)).map(w => w.in).join(', ').replace(/, ([^,]*)$/, ' or $1');
+  const manualWidths = widthOptions.filter(quoteOnly).map(w => w.in + '″').join(' and ');
+  const builderHref = activeWidth ? '/dtf/builder?width=' + activeWidth.in + '&tier=' + tier : '/dtf/builder';
 
   return (
     <Layout>
@@ -501,9 +509,12 @@ export default function DtfStorePage() {
               <span className="block text-orange-500">By the foot.</span>
             </h1>
             <p className="mt-2 sm:mt-4 max-w-md text-sm leading-relaxed text-gray-300 sm:text-base">
-              {heroWidths}-inch gang sheets at 300 DPI with white-ink underbase, hot-peel film
+              {heroWidths ? heroWidths + '-inch gang sheets' : 'Gang sheets'} at 300 DPI with white-ink underbase, hot-peel film
               {heroPrice !== null && <>, from <strong className="text-white">{money(heroPrice)} per sheet</strong></>}.
             </p>
+            {manualWidths && <p className="mt-2 text-sm text-orange-200">For {manualWidths} sheets,{' '}
+              <a className="font-semibold underline" href={`tel:${BUSINESS.phoneE164}`}>call to confirm availability</a>.
+            </p>}
             {/* The ONLY fork on the page. The builder leads because most
                 customers do not have a print-ready 22" / 300 DPI PNG, and
                 as a ghost-outline second button it went unnoticed. Each
@@ -511,7 +522,7 @@ export default function DtfStorePage() {
                 the choice needs no explanatory card repeating it below. */}
             <div className="mt-4 sm:mt-6 grid max-w-md gap-2 sm:gap-3 sm:grid-cols-2">
               <Link
-                to="/dtf/builder"
+                to={builderHref}
                 className="group rounded-xl bg-orange-600 px-4 py-3 sm:px-5 sm:py-4 text-left shadow-lg shadow-orange-900/30 transition hover:bg-orange-700"
               >
                 <span className="flex items-center gap-2 text-sm font-bold text-white">
@@ -533,7 +544,7 @@ export default function DtfStorePage() {
                   <ArrowRight className="h-4 w-4 transition group-hover:translate-x-0.5" />
                 </span>
                 <span className="mt-1 block text-[11px] leading-snug text-gray-400">
-                  Already print-ready? PNG, 300 DPI, 12&Prime;, 22&Prime; or 34&Prime; wide.
+                  Already print-ready? Upload a 300 DPI PNG at the final sheet width.
                 </span>
               </a>
             </div>
@@ -653,7 +664,7 @@ export default function DtfStorePage() {
               return (
                 <div className="rounded-2xl border-2 border-orange-300 bg-orange-50 px-4 py-3">
                   <p className="text-sm font-semibold text-orange-800">
-                    Your built sheet is loaded — pick turnaround and check out
+                    Your built sheet is loaded. {needsQuote ? quoteHelp : 'Choose a turnaround below.'}
                   </p>
                   {uploadedFile.preview && (
                     <div className="mt-3 rounded-xl border border-orange-200 bg-white p-2">
@@ -723,13 +734,13 @@ export default function DtfStorePage() {
             {/* ── Length stepper ── */}
             <section className="rounded-2xl border-2 border-gray-200 bg-white p-4 sm:p-5">
               <h2 className="font-display text-base sm:text-lg font-bold text-gray-900">How long is your sheet?</h2>
-              {!uploadedFile && requestedWidth && requestedWidth !== widthIn && !widthOptions.some(w => w.in === requestedWidth) ? (
+              {!uploadedFile && !activeWidth ? (
                 <p role="status" className="mt-2 text-sm text-amber-800">That width is unavailable. Pick another width or {quoteHelp}.</p>
               ) : null}
               {uploadedFile && requestedWidth && widthIn !== requestedWidth ? (
                 <p role="status" className="mt-2 text-sm text-amber-800">The attached sheet sets your width. Replace it to order a different size.</p>
               ) : null}
-              {!uploadedFile && widthOptions.length > 1 && (
+              {!uploadedFile && (widthOptions.length > 1 || !activeWidth) && (
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <span className="text-sm text-gray-600">Preview width</span>
                   {widthOptions.map(w => (
@@ -737,7 +748,7 @@ export default function DtfStorePage() {
                       onClick={() => setPreviewWidth(w.in)}
                       className={`rounded-lg border px-3 py-2 text-sm font-semibold ${widthIn === w.in
                         ? 'border-orange-500 bg-orange-50 text-orange-700' : 'border-gray-300 text-gray-600'}`}>
-                      {w.in}&Prime;
+                      {w.in}&Prime;{quoteOnly(w) && ' · Quote'}
                     </button>
                   ))}
                   <p className="w-full text-xs text-gray-500">The width of your uploaded file sets the final price.</p>
@@ -817,7 +828,7 @@ export default function DtfStorePage() {
             {/* ── Tier pills ── */}
             <section className="rounded-2xl border-2 border-gray-200 bg-white p-4 sm:p-5">
               <h2 className="font-display text-base sm:text-lg font-bold text-gray-900">Turnaround</h2>
-              {TIER_ORDER.some(t => t === requestedTier && !config.tiers[t].available) && !shopClosed && (
+              {!needsQuote && TIER_ORDER.some(t => t === requestedTier && (!config.tiers[t].available || sheetCents(activeWidth, lengthFt, t) === null)) && !shopClosed && (
                 <p role="status" className="mt-2 text-sm text-amber-800">Your requested turnaround is unavailable. Review the options below.</p>
               )}
               <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -849,7 +860,11 @@ export default function DtfStorePage() {
                   );
                 })}
               </div>
-              {TIER_ORDER.some(t => sheetCents(activeWidth, lengthFt, t) === null) && (
+              {needsQuote ? (
+                <p role="status" className="mt-3 text-sm text-amber-800">
+                  This size needs a custom quote. {quoteHelp}.
+                </p>
+              ) : TIER_ORDER.some(t => sheetCents(activeWidth, lengthFt, t) === null) && (
                 <p className="mt-3 text-sm text-gray-700">
                   Some combinations need confirmation. {quoteHelp}.
                 </p>
@@ -857,7 +872,7 @@ export default function DtfStorePage() {
             </section>
 
             {/* ── Delivery pills ── */}
-            <section className="rounded-2xl border-2 border-gray-200 bg-white p-4 sm:p-5">
+            {!needsQuote && <section className="rounded-2xl border-2 border-gray-200 bg-white p-4 sm:p-5">
               <h2 className="font-display text-base sm:text-lg font-bold text-gray-900">Delivery</h2>
               <div className="mt-3 grid grid-cols-2 gap-3">
                 <button
@@ -927,7 +942,7 @@ export default function DtfStorePage() {
                   </div>
                 </div>
               )}
-            </section>
+            </section>}
 
             {/* ── Upload dropzone ── */}
             <section id="upload" className="rounded-2xl border-2 border-gray-200 bg-white p-4 sm:p-5 scroll-mt-24">
@@ -945,7 +960,7 @@ export default function DtfStorePage() {
                   here would read as the same button twice. This only has to
                   catch someone staring at the dropzone with no sheet. */}
               <Link
-                to="/dtf/builder"
+                to={builderHref}
                 className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-orange-300 bg-orange-50 px-3 py-2 transition hover:border-orange-500 hover:bg-orange-100"
               >
                 <span className="flex items-center gap-2">
@@ -994,6 +1009,7 @@ export default function DtfStorePage() {
                   }}
                 />
               </label>
+              {needsQuote && <p role="status" className="mt-3 text-sm text-amber-800">Online checkout is unavailable for this sheet. {quoteHelp}.</p>}
               {uploadError && (
                 <p className="mt-2 flex items-start gap-1.5 text-sm text-red-600">
                   <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" /> {uploadError}
@@ -1007,7 +1023,7 @@ export default function DtfStorePage() {
             </section>
 
             {/* ── Transparent-background checklist ── */}
-            <section className="rounded-2xl border-2 border-gray-200 bg-white p-4 sm:p-5">
+            {!needsQuote && <section className="rounded-2xl border-2 border-gray-200 bg-white p-4 sm:p-5">
               <label className="flex cursor-pointer items-start gap-3">
                 <input
                   type="checkbox"
@@ -1019,7 +1035,7 @@ export default function DtfStorePage() {
                   My file is a transparent-background PNG at print size. What I upload is exactly what prints.
                 </span>
               </label>
-            </section>
+            </section>}
 
             {/* ── Tier-promise table ── */}
             <section className="rounded-2xl border-2 border-gray-200 bg-white p-4 sm:p-5">
@@ -1047,7 +1063,7 @@ export default function DtfStorePage() {
             </section>
 
             {/* ── Contact info ── */}
-            <section className="rounded-2xl border-2 border-gray-200 bg-white p-4 sm:p-5">
+            {!needsQuote && <section className="rounded-2xl border-2 border-gray-200 bg-white p-4 sm:p-5">
               <h2 className="font-display text-base sm:text-lg font-bold text-gray-900">Your info</h2>
               <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
@@ -1099,7 +1115,7 @@ export default function DtfStorePage() {
                   style={{ fontSize: '16px' }}
                 />
               </div>
-            </section>
+            </section>}
 
             {/* ── Cross-link to pressing quote ── */}
             <p className="text-center text-xs text-gray-500">

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { filmPurchase } from '../lib/kolorMatrix.js';
 import { authenticate, adminOnly } from '../middleware/auth.js';
 import { validatePricing, quote, QUANTITIES, PricingInputError } from '../lib/shopPricing.js';
 import { readPricing, savePricing } from '../services/shopPricing.js';
@@ -22,6 +23,17 @@ adminRouter.put('/', wrap(async (req,res) => {
 adminRouter.post('/preview', wrap(async (req,res) => {
   const {config,input} = req.body ?? {};
   res.json(quote(validatePricing(config),input ?? {}));
+}));
+
+// Model a combined DTF purchase without changing stock, settings or an order.
+adminRouter.post('/supplier-preview', wrap(async (req,res) => {
+  const {config,lines} = req.body ?? {};
+  validatePricing(config);
+  if (!Array.isArray(lines) || !lines.length || lines.length > 20 || lines.some(l=>!l || typeof l !== 'object'))
+    throw new PricingInputError('Include 1–20 sheet sizes.');
+  const result = filmPurchase(config.kolormatrix,lines);
+  if (result.error) throw new PricingInputError(result.error);
+  res.json(result);
 }));
 
 // Only calculated selling prices and customer fees may leave the server.

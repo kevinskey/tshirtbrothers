@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Calculator, Loader2, RotateCcw, Save } from 'lucide-react';
+import { Calculator, Loader2, RotateCcw, Save, Truck } from 'lucide-react';
+import KolorMatrixEditor, { type KolorMatrix, supplierProblem } from './KolorMatrixEditor';
 
 interface Service {
   name: string;
@@ -13,9 +14,9 @@ interface Service {
   target: number;
   waste: number;
   minimum: number;
-  supplierCosts?: (number | null)[];
 }
 interface Config {
+  kolormatrix: KolorMatrix;
   services: Record<string, Service>;
   rules: Record<string, number>;
   backRates: number[];
@@ -51,6 +52,7 @@ type Estimate = { quoteRequired: true; reason: string } | {
   setupCents: number;
   rushCents: number;
   machineHours: number;
+  purchase?: Purchase;
 };
 
 const endpoint = '/api/admin/shop-pricing';
@@ -75,9 +77,9 @@ const grid = 'grid grid-cols-2 gap-3 sm:grid-cols-3';
 const help = 'text-sm leading-5 text-gray-600';
 const label = 'block min-w-0 text-xs font-semibold text-gray-700';
 
-async function request<T>(method: string, body?: string, signal?: AbortSignal): Promise<T> {
+async function request<T>(method: string, body?: string, signal?: AbortSignal, previewPath = '/preview'): Promise<T> {
   const token = localStorage.getItem('tsb_token');
-  const response = await fetch(endpoint + (method === 'POST' ? '/preview' : ''), {
+  const response = await fetch(endpoint + (method === 'POST' ? previewPath : ''), {
     method, body, signal, cache: 'no-store',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (token || '') },
   });
@@ -148,30 +150,32 @@ function RateFields({ rates, bySpeed, onChange }: {
   );
 }
 
-function CostFields({ service, item, onChange }: {
+function CostFields({ service, item, onChange, km, showSupplier }: {
+  km: KolorMatrix; showSupplier: () => void;
   service: string; item: Service; onChange: (value: Partial<Service>) => void;
 }) {
   const per = roll(service) ? 'ft' : 'item';
-  const supplier = item.supplierCosts;
+  const wide = service==='g22' || service==='g34';
+  const linked = (km.allocations[service] ?? 0) > 0;
+  const vinylLinked = vinyl(service) && linked;
+  const screenLinked = service==='screen' && linked;
+  const glitterLinked = vinyl(service) && !!km.allocations.glitter;
   return (
     <Section title="Costs and margin">
-      {supplier && (
-        <>
-          <p className={help}>Enter supplier cost per foot for each deadline, including inbound freight and fees once. A blank requires a manual quote for that speed.</p>
-          <div className={grid}>
-            {supplier.map((price, i) => (
-              <Field key={i} title={speedLabels[i] + ' ($/ft)'} value={price} min={0.0001} optional
-                onChange={v => onChange({ supplierCosts: supplier.map((n, j) => i === j ? (Number.isNaN(v) ? null : v) : n) })} />
-            ))}
-          </div>
-        </>
-      )}
+      {(wide || linked || glitterLinked) && <div className="rounded-lg bg-orange-50 px-3 py-2 text-sm text-orange-950">
+        {wide ? 'KolorMatrix supplies the film. Pickup is included once, separately from handling.'
+          : screenLinked ? 'KolorMatrix supplies the screen price. Disable the link to use a separate cost per screen.'
+          : vinyl(service) ? (vinylLinked ? 'Material cost comes from KolorMatrix vinyl usage. ' : '') +
+            (glitterLinked ? 'Glitter uses its own linked vinyl cost.' : '')
+          : 'KolorMatrix paper adds to the material cost. Enter other supplies below.'}
+        {' '}<button type="button" className="font-semibold underline" onClick={showSupplier}>Edit supplier</button>
+      </div>}
       <div className={grid}>
         <Field title={'Blank ($/' + per + ')'} value={item.blank} onChange={blank => onChange({ blank })} />
-        {!supplier && <Field title={'Material ($/' + per + ')'} value={item.material} onChange={material => onChange({ material })} />}
+        {!wide && !vinylLinked && <Field title={'Material ($/' + per + ')'} value={item.material} onChange={material => onChange({ material })} />}
         <Field title={'Labor (min/' + per + ')'} max={10000} value={item.minutes} onChange={minutes => onChange({ minutes })} />
         <Field title="Setup (min/job)" max={10000} value={item.setupMinutes} onChange={setupMinutes => onChange({ setupMinutes })} />
-        <Field title={service === 'screen' ? 'Cost per screen ($)' : 'Other cost ($/job)'} value={item.setupCost} onChange={setupCost => onChange({ setupCost })} />
+        {!screenLinked && <Field title={service === 'screen' ? 'Cost per screen ($)' : 'Other cost ($/job)'} value={item.setupCost} onChange={setupCost => onChange({ setupCost })} />}
         <Field title="Handling ($/job)" value={item.handling} onChange={handling => onChange({ handling })} />
         <Field title="Waste (%)" value={item.waste} max={100} onChange={waste => onChange({ waste })} />
         <Field title="Target margin (%)" value={item.target} max={100} onChange={target => onChange({ target })} />
@@ -181,6 +185,99 @@ function CostFields({ service, item, onChange }: {
     </Section>
   );
 }
+
+type Purchase = {
+  subtotalCents: number; discountPct: number; discountCents: number; allowanceCents: number;
+  pickupCents: number; totalCents: number; paused: boolean; sheetCount: number;
+};
+type Sheet = { service: string; feet: number; speed: string; count: number };
+const sampleSheet = (): Sheet => ({service:'g22', feet:5, speed:'standard', count:1});
+
+function PurchaseRows({ purchase }: { purchase: Purchase }) {
+  const rows = [
+    ['Film subtotal',purchase.subtotalCents],
+    ['Volume savings (' + purchase.discountPct + '%)',-purchase.discountCents || 0],
+    ['Purchase allowance',purchase.allowanceCents],
+    ['One pickup',purchase.pickupCents],
+    ['Supplier cost with pickup',purchase.totalCents],
+  ] as const;
+  return <dl className="space-y-2 text-sm text-gray-700">
+    {rows.map(([title,value]) => (
+      <div key={title} className="flex flex-wrap justify-between gap-1 last:border-t last:border-gray-200 last:pt-2 last:font-bold">
+        <dt>{title}</dt><dd className="font-semibold tabular-nums">{money(value)}</dd>
+      </div>
+    ))}
+  </dl>;
+}
+
+function PurchasePreview({ config, invalid }: {config: Config; invalid: string}) {
+  const [lines, setLines] = useState<Sheet[]>([sampleSheet()]);
+  const [response, setResponse] = useState<{payload:string; data?:Purchase; error?:string}>();
+  const bad = lines.some(l => !Number.isInteger(l.feet) || l.feet<1 || l.feet>20 ||
+    !Number.isInteger(l.count) || l.count<1 || l.count>1000);
+  const payload = bad || invalid ? '' : JSON.stringify({config,lines});
+  useEffect(() => {
+    if (!payload) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const data = await request<Purchase>('POST',payload,controller.signal,'/supplier-preview');
+        if (!controller.signal.aborted) setResponse({payload,data});
+      } catch (e) {
+        if (!controller.signal.aborted) setResponse({payload,error:e instanceof Error?e.message:'Preview unavailable.'});
+      }
+    },250);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [payload]);
+  const current = response?.payload === payload ? response : undefined;
+  const result = current?.data;
+  return (
+    <aside id="supplier-preview" className="min-w-0 scroll-mt-40 space-y-3 rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
+      <h3 className="flex items-center gap-2 font-bold text-gray-900"><Calculator size={19}/> Test a supplier order</h3>
+      <p className={help}>Combine sheets for one pickup. This preview uses your draft rates and never places an order.</p>
+      {lines.map((line,i) => {
+        const change = (patch:Partial<Sheet>) => setLines(rows=>rows.map((r,j)=>j===i?{...r,...patch}:r));
+        return <fieldset key={i} className="min-w-0 rounded-lg bg-gray-50 px-3 pb-3 pt-2">
+          <div className="mb-2 flex items-center justify-between text-sm font-semibold">
+            <span>Sheet type {i+1}</span>
+            {lines.length>1 && <button type="button" className="px-1 py-1 text-xs font-semibold text-orange-800 underline"
+              onClick={()=>setLines(rows=>rows.filter((_,j)=>j!==i))} aria-label={'Remove sheet type '+(i+1)}>Remove</button>}
+          </div>
+          <div className="grid grid-cols-2 items-end gap-3">
+            <label className={label}>Roll width
+              <select className={selectClass} value={line.service} onChange={e=>change({service:e.target.value})}>
+                <option value="g22">22″</option><option value="g34">34″</option>
+              </select>
+            </label>
+            <label className={label}>Speed
+              <select className={selectClass} value={line.speed} onChange={e=>change({speed:e.target.value})}>
+                <option value="standard">Standard</option><option value="rush">Rush</option><option value="hot_rush">Hot Rush</option>
+              </select>
+            </label>
+            <Field title="Feet per sheet" min={1} max={20} whole value={line.feet} onChange={feet=>change({feet})}/>
+            <Field title="Sheets" min={1} max={1000} whole value={line.count} onChange={count=>change({count})}/>
+          </div>
+        </fieldset>;
+      })}
+      <button type="button" disabled={lines.length>=20} onClick={()=>setLines(rows=>[...rows,sampleSheet()])}
+        className="flex min-h-10 items-center rounded-lg border border-gray-300 px-3 text-sm font-semibold hover:bg-gray-50 disabled:opacity-50">
+        + Add sheet type
+      </button>
+      <div aria-live="polite" className="space-y-3">
+        {result ? <>
+          {result.paused && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-950">Estimate only. At least one selected option is paused for customers.</p>}
+          <div className="rounded-lg bg-gray-900 p-4 text-white">
+            <div className="text-xs font-bold uppercase tracking-wider text-orange-300">Estimated cost for {result.sheetCount} {result.sheetCount===1?'sheet':'sheets'}</div>
+            <strong className="mt-1 block break-words text-3xl font-bold tabular-nums">{money(result.totalCents)}</strong>
+          </div>
+          <PurchaseRows purchase={result} />
+        </> : <p className={help}>{invalid ? 'Correct the highlighted pricing fields.' : bad ? 'Use 1–20 feet and 1–1,000 whole sheets per type.' : current?.error || 'Calculating…'}</p>}
+      </div>
+      <p className={help}>Excludes TSB handling, profit and customer delivery. Checkout calculates each individual order separately.</p>
+    </aside>
+  );
+}
+
 
 function Totals({ result, quantity, perFoot }: { result: Estimate; quantity: number; perFoot: boolean }) {
   if (result.quoteRequired) return <p className="rounded-lg bg-amber-50 p-3 font-medium text-amber-900">{result.reason}</p>;
@@ -202,6 +299,11 @@ function Totals({ result, quantity, perFoot }: { result: Estimate; quantity: num
           The cost floor adds <strong>{money(result.floorCents - result.listCents)}</strong> to the list price to meet the margin target.
         </p>
       )}
+      {result.totalCents > Math.max(result.floorCents,result.listCents) && <p className={help}>The previous length sets the minimum so a longer sheet never costs less.</p>}
+      {result.purchase && <details className="space-y-2 text-sm">
+        <summary className="cursor-pointer font-semibold">KolorMatrix costs · {money(result.purchase.totalCents)}</summary>
+        <PurchaseRows purchase={result.purchase}/>
+      </details>}
       {(result.setupCents > 0 || result.rushCents > 0 || result.machineHours > 0) && (
         <p className={help}>
           {result.setupCents > 0 && 'Setup and one-time charges ' + money(result.setupCents) + '. '}
@@ -288,6 +390,8 @@ function rateProblem(rates: (number | null)[], perFoot: boolean) {
 // Validate every service before saving. A problem in a hidden service must
 // remain visible even after switching the selector to a different product.
 function problem(config: Config) {
+  const supplierError = supplierProblem(config.kolormatrix);
+  if (supplierError) return 'KolorMatrix · ' + supplierError;
   const { rules } = config;
   for (const fields of Object.values(ruleGroups)) {
     for (const [key, title] of Object.entries(fields)) {
@@ -302,11 +406,8 @@ function problem(config: Config) {
     const prefix = s.name + ' · ';
     const message = rateProblem(s.rates, roll(id));
     if (message) return prefix + message;
-    if (s.supplierCosts?.some(v => v !== null && (!valid('supplier', v) || v < 0.0001))) {
-      return prefix + 'Enter a positive supplier cost or leave it blank for a manual quote.';
-    }
     for (const key of ['blank', 'minutes', 'setupMinutes', 'setupCost', 'handling', 'target', 'waste', 'minimum', 'material'] as const) {
-      if (key === 'material' && s.supplierCosts) continue;
+      if (key === 'material' && (id==='g22' || id==='g34')) continue;
       if (!valid(key, s[key]!)) return prefix + 'Check the highlighted costs and margin fields.';
     }
     if (s.target + rules.card! >= 100) return prefix + 'Target margin plus payment fee must be below 100%.';
@@ -423,6 +524,16 @@ function Preview({ config, input, change, invalid }: {
 }
 
 export default function ShopPricingAdmin() {
+  const [supplierTab, setSupplierTab] = useState(() =>
+    new URLSearchParams(window.location.search).get('supplier') === 'kolormatrix');
+  const showPanel = (show: boolean) => {
+    setSupplierTab(show);
+    const url = new URL(window.location.href);
+    if (show) url.searchParams.set('supplier','kolormatrix');
+    else url.searchParams.delete('supplier');
+    window.history.replaceState(window.history.state, '', url);
+    document.getElementById('shop-pricing-title')?.scrollIntoView({block:'start'});
+  };
   const [saved, setSaved] = useState<Snapshot>();
   const [draft, setDraft] = useState<Config>();
   const [job, setJob] = useState(() => newJob('dtf'));
@@ -472,7 +583,8 @@ export default function ShopPricingAdmin() {
   });
   const modified = Object.keys(draft.services).filter(key => JSON.stringify(draft.services[key]) !== JSON.stringify(saved.config.services[key]));
   const shared = JSON.stringify(draft.rules) !== JSON.stringify(saved.config.rules) || JSON.stringify(draft.backRates) !== JSON.stringify(saved.config.backRates);
-  const summary = [...modified.map(key => draft.services[key]!.name), ...(shared ? ['Shared settings'] : [])].join(', ');
+  const supplierChanged = JSON.stringify(draft.kolormatrix) !== JSON.stringify(saved.config.kolormatrix);
+  const summary = [...(supplierChanged?['KolorMatrix']:[]), ...modified.map(key => draft.services[key]!.name), ...(shared ? ['Shared settings'] : [])].join(', ');
 
   async function save() {
     if (!saved || !draft || !dirty || busy || invalid) return;
@@ -491,8 +603,16 @@ export default function ShopPricingAdmin() {
   return (
     <section className="min-w-0 space-y-4">
       <div>
-        <h2 className="font-display text-2xl font-bold tracking-tight text-gray-900">Shop pricing</h2>
+        <h2 id="shop-pricing-title" className="scroll-mt-24 font-display text-2xl font-bold tracking-tight text-gray-900">Shop pricing</h2>
         <p className={help + ' mt-1'}>Edit prices, production costs and margins for {Object.keys(draft.services).length} services. Preview changes before saving.</p>
+      </div>
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Pricing panels">
+        <button type="button" aria-pressed={!supplierTab} onClick={()=>showPanel(false)}
+          className={'min-h-11 rounded-lg px-4 text-sm font-semibold '+(!supplierTab?'bg-gray-900 text-white':'border border-gray-300 bg-white text-gray-800')}>Services</button>
+        <button type="button" aria-pressed={supplierTab} onClick={()=>showPanel(true)}
+          className={'flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-semibold '+(supplierTab?'bg-gray-900 text-white':'border border-gray-300 bg-white text-gray-800')}>
+          <Truck size={17} aria-hidden/> KolorMatrix supplier{supplierChanged?' *':''}
+        </button>
       </div>
       <div className="sticky top-14 z-10 space-y-2 rounded-xl border border-gray-200 bg-white p-3 shadow-sm md:top-16">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -514,6 +634,17 @@ export default function ShopPricingAdmin() {
         {(error || invalid) && <p role="alert" className="text-sm font-medium text-red-700">{error || invalid}</p>}
       </div>
       <fieldset className="min-w-0 space-y-4" disabled={busy}>
+        {supplierTab ? <>
+          <button type="button" onClick={()=>document.getElementById('supplier-preview')?.scrollIntoView()} className="text-sm font-semibold text-orange-800 underline lg:hidden">
+            Test a supplier order ↓
+          </button>
+          <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
+            <KolorMatrixEditor value={draft.kolormatrix} onChange={kolormatrix=>update({...draft,kolormatrix})}/>
+            <div className="min-w-0 lg:sticky lg:top-44">
+              <PurchasePreview config={draft} invalid={invalid} />
+            </div>
+          </div>
+        </> : <>
         <div className="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
           <label className={label}>Service
             <select value={id} className={selectClass} onChange={e => setJob(newJob(e.target.value))}>
@@ -538,13 +669,14 @@ export default function ShopPricingAdmin() {
               {embroidery(id) && <p className={help}>One logo up to {draft.rules.includedStitches?.toLocaleString()} stitches. Digitizing and additional stitches are priced separately.</p>}
               {vinyl(id) && <p className={help}>Decoration only. The standalone minimum applies once per order.</p>}
             </Section>
-            <CostFields service={id} item={item} onChange={editItem} />
+            <CostFields km={draft.kolormatrix} showSupplier={()=>showPanel(true)} service={id} item={item} onChange={editItem} />
             <SharedSettings config={draft} update={update} />
           </div>
           <div className="min-w-0 lg:sticky lg:top-44">
             <Preview config={draft} input={job} change={patch => setJob({ ...job, ...patch })} invalid={invalid} />
           </div>
         </div>
+        </>}
       </fieldset>
     </section>
   );

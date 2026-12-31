@@ -1,9 +1,11 @@
+import { KOLOR_MATRIX_DEFAULTS } from './kolorMatrix.js';
+
 // Server-only starting values. All money is in dollars. Blank vendor costs require review.
 // Illustrative starting costs use $75 per new screen and $6 per foot
 // with an 8.9% purchasing allowance. Actual saved settings live in Postgres.
 const screenEstimate = Math.round(75 * 1.089 * 100 + 1e-7) / 100;
-const filmEstimate = Math.round(6 * 1.089 * 1000) / 1000;
 export const DEFAULT_PRICING = {
+  kolormatrix: KOLOR_MATRIX_DEFAULTS,
   "rules": {
     "labor": 24,
     "card": 3,
@@ -414,15 +416,10 @@ export const DEFAULT_PRICING = {
       "minutes": 0,
       "setupMinutes": 0,
       "setupCost": 0,
-      "handling": 9,
+      "handling": 4,
       "target": 30,
       "waste": 0,
-      "minimum": 25,
-      "supplierCosts": [
-        filmEstimate,
-        null,
-        null
-      ]
+      "minimum": 25
     },
     "g34": {
       "name": "34 in DTF roll • per foot",
@@ -436,15 +433,10 @@ export const DEFAULT_PRICING = {
       "minutes": 0,
       "setupMinutes": 0,
       "setupCost": 0,
-      "handling": 9,
+      "handling": 4,
       "target": 30,
       "waste": 0,
-      "minimum": 25,
-      "supplierCosts": [
-        null,
-        null,
-        null
-      ]
+      "minimum": 25
     }
   }
 };

@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { startingSheet, useDtfConfig } from '@/lib/dtfStorePricing';
+import { dtfWidths, quoteOnly, startingSheet, useDtfConfig } from '@/lib/dtfStorePricing';
 
 // Homepage band announcing the DTF transfer service. The horizontal
 // gang-sheet ribbon (film + white-ink-haloed art + foot ruler) mirrors the
@@ -7,6 +7,7 @@ import { startingSheet, useDtfConfig } from '@/lib/dtfStorePricing';
 export default function DtfPromo() {
   const { data: pricing } = useDtfConfig();
   const from = startingSheet(pricing);
+  const allManual = !!pricing && dtfWidths(pricing).every(quoteOnly);
   return (
     <section className="overflow-hidden bg-gray-900 lg:hidden">
       <div className="container mx-auto grid max-w-6xl items-center gap-6 px-4 py-10 sm:grid-cols-2 sm:py-12">
@@ -30,7 +31,7 @@ export default function DtfPromo() {
               to="/dtf"
               className="rounded-xl bg-orange-600 px-6 py-3 text-sm font-bold text-white transition hover:bg-orange-700"
             >
-              Order transfers
+              {allManual || pricing?.closure?.closed ? 'Check availability' : 'Order transfers'}
             </Link>
             <Link
               to="/dtf/builder"

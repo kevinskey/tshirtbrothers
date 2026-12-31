@@ -1,11 +1,12 @@
 import pool from '../db.js';
+import { upgradeSupplierConfig } from '../lib/kolorMatrix.js';
 import { DEFAULT_PRICING } from '../lib/shopPricingDefaults.js';
 import { validatePricing, PricingInputError } from '../lib/shopPricing.js';
 
 export async function readPricing(db = pool) {
   const {rows} = await db.query('SELECT version, config FROM shop_pricing_versions ORDER BY version DESC LIMIT 1');
   if (!rows.length) return {version: 0, config: structuredClone(DEFAULT_PRICING)};
-  return {version: rows[0].version, config: validatePricing(rows[0].config)};
+  return {version: rows[0].version, config: validatePricing(upgradeSupplierConfig(rows[0].config))};
 }
 // No process-local cache: checkout must see a save made on another worker.
 export async function loadPricing(db = pool) {
