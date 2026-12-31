@@ -13,15 +13,15 @@ import { ChevronDown, HelpCircle, Tag, Sparkles } from 'lucide-react';
 const FAQS: { q: string; a: string }[] = [
   {
     q: 'How much does it cost to print custom t-shirts in Atlanta?',
-    a: 'A single t-shirt with a one-location print runs roughly $25–$32 depending on garment. At 24 shirts you\'re around $14–$18 each, and at 100+ you\'re in the $8–$12 range. The big variables are print method (DTF vs screen printing scale differently), number of print locations, and rush. See our full cost guide on the blog or use the Instant Quote calculator for a real-time number.',
+    a: "Compare a standard tee with one full-color DTF print against a one-color screen print at your quantity. The current price list shows example totals. Use the quote calculator to include garment upgrades, extra locations and rush service.",
   },
   {
     q: 'Do you have a minimum order?',
-    a: 'No minimums. We\'ll print a single custom shirt for you and we\'ll print a thousand. Smaller orders cost more per shirt because the setup is the same — that\'s just math, not a policy.',
+    a: "You can order one custom DTF shirt. Standard screen printing starts at 24 shirts. Some decoration and transfer services have a minimum dollar charge, which is included in the estimate.",
   },
   {
     q: 'How fast can I get my order?',
-    a: 'Standard turnaround is 2–7 business days from approved mockup. Rush jobs (under 48 hours) add 20–30% to the base. Same-day jobs are sometimes possible for small DTF runs picked up locally in Fairburn — call ahead so we can confirm.',
+    a: "Standard turnaround is 2–7 business days after mockup approval. Next-day and same-day production have separate rush rates. DTF gang sheets use a per-foot price for each turnaround. Call first to confirm availability for pickup in Fairburn.",
   },
   {
     q: 'What\'s the difference between screen printing and DTF transfers?',
@@ -33,11 +33,11 @@ const FAQS: { q: string; a: string }[] = [
   },
   {
     q: 'What file format do you need for my artwork?',
-    a: 'Print-ready PNGs with a transparent background work best (300 dpi or higher). We also accept SVG, AI, PSD, and high-res JPG. If your file needs vectorizing or color separation work, there\'s usually a $20–$50 one-time art fee, quoted up-front.',
+    a: "Print-ready PNGs with a transparent background work best at 300 dpi or higher. We also accept SVG, AI, PSD and high-resolution JPG files. We quote any one-time fee for vector artwork or color separation before starting.",
   },
   {
     q: 'Do you do team or bulk orders?',
-    a: 'Yes — teams, schools, churches, family reunions, businesses. Bulk pricing kicks in at 24 shirts and gets dramatically cheaper at 50, 100, and 250+. Tax-exempt forms accepted for qualifying organizations.',
+    a: "Yes. We print for teams, schools, churches, family reunions and businesses. Compare quantity prices for a shared design on the price list. Contact us for a custom quote at 250 pieces or more. Qualifying organizations can send us their tax exemption forms.",
   },
   {
     q: 'Do you ship nationwide?',
@@ -134,6 +134,10 @@ export default function FaqPage() {
       {/* FAQ list */}
       <section className="py-10 sm:py-14">
         <div className="container mx-auto px-4 max-w-3xl">
+          <p className="mb-4 text-sm text-gray-700">
+            <Link className="font-semibold text-orange-700 underline underline-offset-4" to="/pricing">See current prices</Link>
+            {' '}for shirts, DTF transfers, embroidery, vinyl and sublimation.
+          </p>
           <div className="divide-y divide-gray-200 border-t border-gray-200">
             {FAQS.map((f) => (
               <FaqItem key={f.q} q={f.q} a={f.a} />

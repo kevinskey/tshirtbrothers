@@ -66,6 +66,7 @@ export const SPA_ROUTE_PATTERNS = [
   '/gifts',
   '/holiday-cards',
   '/instant-quote',
+  '/pricing',
   '/invoice/view/:id',
   '/local-businesses',
   '/mockup/:token',

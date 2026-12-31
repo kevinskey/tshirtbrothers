@@ -553,6 +553,7 @@ export async function attachMockupToQuote(
 }
 
 export interface InstantPriceInput {
+  speed?: 'standard' | 'rush' | 'hot_rush';
   sizes: Array<{ size: string; quantity: number }>;
   garmentName: string;
   qualityTier: string;
@@ -560,7 +561,10 @@ export interface InstantPriceInput {
   numLocations: number;
   colorsPerLocation?: number;
   rush?: boolean;
-  pickedProduct?: { ss_id: string; name: string; your_price: number } | null;
+  productSsId?: string;
+  rushDays?: number;
+  stitches?: number;
+  color?: string;
 }
 
 export interface InstantPriceResult {
@@ -569,8 +573,6 @@ export interface InstantPriceResult {
   quantity: number;
   turnaround_days: number;
   breakdown: {
-    garment_cost_per_piece: number;
-    print_cost_per_piece: number;
     num_locations: number;
     colors_per_location: number;
     base: number;
@@ -578,8 +580,6 @@ export interface InstantPriceResult {
     quantity_discount: number;
     discount_pct: number;
     rush_surcharge: number;
-    markup_multiplier: number;
-    subtotal: number;
   };
 }
 
@@ -797,6 +797,7 @@ export interface QuotePriceBreakdown {
     graphic_width_in: number;
     graphic_height_in: number;
     copies_across: number;
+    rows_needed: number;
     rows_per_foot: number;
     copies_per_foot: number;
     feet_needed: number;
@@ -805,6 +806,7 @@ export interface QuotePriceBreakdown {
     rate_per_foot: number;
     subtotal: number;
   };
+  pressing: number;
   setup_fee: number;
   design_fee: number;
   shipping: number;
@@ -952,11 +954,15 @@ export async function fetchEmbroideryRequestsByQuote(quoteId: number) {
 }
 
 export interface EmbroideryQuoteInput {
+  shopService?: 'stitch' | 'polo' | 'cap';
+  repeatLogo?: boolean;
+  previewCents?: number;
+  garmentCostCentsPerPiece?: number;
   stitchCount: number;
   quantity: number;
   garmentCentsPerPiece: number;
   /** Multi-garment requests: one entry per item, replaces garmentCentsPerPiece. */
-  garments?: Array<{ label: string; centsPerPiece: number; quantity: number }>;
+  garments?: Array<{ label: string; centsPerPiece: number; costCentsPerPiece?: number; quantity: number }>;
   /** One entry per design — each with its own stitch count and run qty.
    *  estimated = not yet digitized; the line is labeled "(estimated)". */
   designs?: Array<{ label?: string; stitchCount: number; quantity: number; estimated?: boolean }>;

@@ -45,6 +45,7 @@ import { adminRouter as customFontsAdminRouter, publicRouter as customFontsPubli
 import campaignsRouter, { publicRouter as emailPublicRouter } from './routes/campaigns.js';
 import giftSignupsAdminRouter, { publicRouter as giftSignupPublicRouter } from './routes/giftSignups.js';
 import newslettersRouter from './routes/newsletters.js';
+import shopPricingRouter, { adminRouter as shopPricingAdmin } from './routes/shopPricing.js';
 import instantQuoteRouter, { adminRouter as instantQuotePricingAdminRouter } from './routes/instantQuote.js';
 import favoritesRouter from './routes/favorites.js';
 import heroSlidesRouter, { adminRouter as heroSlidesAdminRouter } from './routes/heroSlides.js';
@@ -134,6 +135,8 @@ app.use('/api/products', productsRouter);
 app.use('/api/categories', categoriesRouter);
 app.use('/api/quotes', quotesRouter);
 app.use('/api/shop-status', shopStatusRouter); // Whole-shop closed switch (public read + admin)
+app.use('/api/shop-pricing', shopPricingRouter);
+app.use('/api/admin/shop-pricing', shopPricingAdmin);
 app.use('/api/quote', instantQuoteRouter); // Instant Quote Calculator (singular path, distinct from /api/quotes)
 app.use('/api/admin/instant-quote-pricing', instantQuotePricingAdminRouter); // Admin: edit pricing tables
 app.use('/api/auth', authRouter);

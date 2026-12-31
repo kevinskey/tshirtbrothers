@@ -2570,8 +2570,14 @@ export async function sendGangSheetOrphanPaymentAlert({ sessionId, orderId, amou
 }
 
 // ── Embroidery quote path ───────────────────────────────────────────────────
-// Three moments: the $25 digitization fee clears (customer receipt + admin
-// heads-up), and the admin sends the quote after digitizing.
+// Receipts use the recorded payment. The current fee can differ from the
+// amount paid on a prior request or a multi-design order.
+function embroideryPaymentLabel(request) {
+  const deposit = !!request.deposit_paid_at;
+  const cents = Number(deposit ? request.deposit_cents : request.digitization_paid_cents);
+  const amount = Number.isSafeInteger(cents) && cents > 0 ? formatCurrency(cents / 100) + ' ' : '';
+  return amount + (deposit ? 'embroidery deposit' : 'digitization fee');
+}
 
 function embroideryDetails(request) {
   // Multi-garment requests carry items[]; render one row per product so the
@@ -2615,7 +2621,7 @@ function embroideryDetails(request) {
 export async function sendEmbroideryPaidToCustomer({ request }) {
   const body = `
     <p>Hi ${escapeHtml((request.customer_name || '').split(' ')[0] || 'there')},</p>
-    <p>Your <strong>$25 digitization fee</strong> is in and your artwork is headed to
+    <p>Your <strong>${embroideryPaymentLabel(request)}</strong> is in and your artwork is headed to
     our digitizer. That step converts your design into an actual stitch file —
     and once it's done we'll know the exact stitch count, which is what your
     quote is built from.</p>
@@ -2638,7 +2644,9 @@ export async function sendEmbroideryPaidToAdmin({ request, stitchFileProvided = 
     ? `brought their <strong>own stitch file</strong>${request.stitch_count ? ` (${Number(request.stitch_count).toLocaleString()} stitches, read from the DST header)` : ''} — no digitizing needed, it's ready to quote now.`
     : unpaidIntake
       ? 'sent a <strong>new embroidery request</strong> — nothing collected yet. Estimate the stitch count from the size, send the quote; their deposit (digitizing in full + 50% of the work) is what starts digitizing.'
-      : 'paid the $25 digitization fee. Artwork is below — send it to the digitizer, then enter the stitch count to fire the quote.';
+      : `paid the ${embroideryPaymentLabel(request)}. ${request.deposit_paid_at
+          ? 'Review the approved quote and prepare the job for production.'
+          : 'Send the artwork to the digitizer and enter the stitch count to prepare the quote.'}`;
   const body = `
     <p><strong>${escapeHtml(request.customer_name)} &lt;${escapeHtml(request.customer_email)}&gt;</strong> ${intro}</p>
     ${embroideryDetails(request)}
@@ -2655,7 +2663,7 @@ export async function sendEmbroideryPaidToAdmin({ request, stitchFileProvided = 
       ? `🧵 Embroidery — stitch file in hand, ready to quote — Request #${request.id} (${escapeHtml(request.customer_name)})`
       : unpaidIntake
         ? `🧵 New embroidery request — estimate & quote — Request #${request.id} (${escapeHtml(request.customer_name)})`
-        : `🧵 Embroidery digitization paid — Request #${request.id} (${escapeHtml(request.customer_name)})`,
+        : `🧵 Embroidery ${request.deposit_paid_at ? 'deposit' : 'digitization'} paid — Request #${request.id} (${escapeHtml(request.customer_name)})`,
     html: baseLayout(
       stitchFileProvided ? 'Embroidery — Ready to Quote'
         : unpaidIntake ? 'New Embroidery Request'

@@ -1,4 +1,5 @@
 import { Link, Navigate, useParams } from 'react-router-dom';
+import { useShopPricingMenu, type PriceMenu } from '@/lib/useShopPricingMenu';
 import Layout from '@/components/layout/Layout';
 import Seo from '@/components/Seo';
 import { fitTitle, fitDescription } from '@/lib/seoLength';
@@ -7,6 +8,32 @@ import { VERTICAL_LANDINGS, findVerticalLanding } from '@/data/verticalLandings'
 import {
   Sparkles, CheckCircle2, Tag, Shirt, Printer, Tags, ListOrdered, HelpCircle, Settings2,
 } from 'lucide-react';
+
+const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+
+function priceExample(slug: string, menu?: PriceMenu) {
+  if (!menu?.rules || !Array.isArray(menu.services)) return;
+  const { nextDay, sameDay, digitize } = menu.rules;
+  if (slug === 'rush-orders' && Number.isFinite(nextDay) && Number.isFinite(sameDay)) {
+    return 'Garment rush fees · next day +' + nextDay + '% · same day +' + sameDay + '%';
+  }
+  if (slug === 'embroidered-polos' && digitize != null && Number.isFinite(digitize)) {
+    return 'One-time digitizing · ' + dollars.format(digitize) + ' per new design';
+  }
+  const sample = (id: string, qty: number, label: string) => {
+    const service = menu.services.find(s => s.id === id);
+    const cents = service?.totals[service.quantities.indexOf(qty)];
+    if (cents != null && Number.isFinite(cents)) return label + ' · ' + dollars.format(cents / 100) + ' before tax';
+  };
+  switch (slug) {
+    case 'teams': return sample('pair', 12, '12 vinyl names and numbers, jerseys excluded');
+    case 'schools': return sample('screen', 50, '50 basic tees, one-color front');
+    case 'businesses': return sample('polo', 12, '12 embroidered polos, existing logo file');
+    case 'birthdays':
+    case 'small-orders': return sample('dtf', 1, 'One basic tee, full-color front');
+    default: return sample('dtf', 24, '24 basic tees, full-color front');
+  }
+}
 
 /**
  * /shirts-for/<slug> — use-case (vertical) landing page.
@@ -20,6 +47,7 @@ import {
 export default function VerticalLandingPage() {
   const { verticalSlug } = useParams<{ verticalSlug: string }>();
   const vertical = findVerticalLanding(verticalSlug);
+  const menu = useShopPricingMenu(!!vertical);
 
   if (!vertical) return <Navigate to="/" replace />;
 
@@ -92,7 +120,7 @@ export default function VerticalLandingPage() {
         title={fitTitle(`${vertical.name} in Atlanta`)}
         description={fitDescription(
           `${vertical.heroLine} ${vertical.pricingHint}. Pickup in Fairburn, GA.`,
-          ' Screen print, DTF & embroidery, no minimums.',
+          ' Compare screen printing, DTF and embroidery.',
         )}
         path={`/shirts-for/${vertical.slug}`}
       />
@@ -131,10 +159,12 @@ export default function VerticalLandingPage() {
             </Link>
           </div>
           <div className="mt-5 flex items-center justify-center gap-5 text-xs sm:text-sm text-gray-400 flex-wrap">
-            <span className="flex items-center gap-1.5"><CheckCircle2 className="h-4 w-4 text-orange-500" /> No minimums</span>
+            <span className="flex items-center gap-1.5"><CheckCircle2 className="h-4 w-4 text-orange-500" /> Free Fairburn pickup</span>
             {/* Live rating, not a literal — see GoogleRatingChip. */}
             <GoogleRatingChip />
-            <span className="flex items-center gap-1.5"><Tag className="h-4 w-4 text-orange-500" /> {vertical.pricingHint}</span>
+            <Link to="/pricing" className="flex items-center gap-1.5 text-orange-300 underline underline-offset-4">
+              <Tag className="h-4 w-4 shrink-0 text-orange-500" /> {priceExample(vertical.slug, menu) ?? vertical.pricingHint}
+            </Link>
           </div>
         </div>
       </section>
@@ -207,7 +237,8 @@ export default function VerticalLandingPage() {
             </div>
           </div>
           <p className="mt-4 text-sm text-gray-500 text-center">
-            Not sure? Use the <Link to="/quote" className="text-orange-600 hover:underline font-semibold">Instant Quote</Link> to see live pricing across every method.
+            <Link to="/pricing" className="text-orange-700 hover:underline font-semibold">Compare current prices</Link>
+            {' '}or <Link to={vertical.cta.to} className="text-orange-700 hover:underline font-semibold">get a quote</Link> for your order.
           </p>
         </div>
       </section>

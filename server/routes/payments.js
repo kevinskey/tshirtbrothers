@@ -1753,10 +1753,12 @@ async function handleCheckoutSessionCompleted(session) {
     try {
       const { rows } = await pool.query(
         `UPDATE embroidery_requests
-           SET status = 'paid', digitization_paid_at = NOW(), updated_at = NOW()
-         WHERE id = $1 AND status = 'awaiting_payment'
+           SET status = CASE WHEN status = 'quoted' THEN 'ready_to_quote' ELSE 'paid' END,
+               digitization_paid_at = NOW(), digitization_paid_cents = $2, updated_at = NOW()
+         WHERE id = $1 AND status IN ('awaiting_payment','ready_to_quote','quoted')
+           AND digitization_paid_at IS NULL
          RETURNING *`,
-        [embroideryRequestId],
+        [embroideryRequestId, session.amount_total ?? null],
       );
       if (!rows[0]) {
         const { rows: existing } = await pool.query(
@@ -1790,7 +1792,7 @@ async function handleCheckoutSessionCompleted(session) {
       recordActivity({
         event: 'embroidery_digitization_paid',
         email: request.customer_email,
-        data: { request_id: request.id, cents: 2500 },
+        data: { request_id: request.id, cents: session.amount_total ?? null },
       });
 
       import('../services/email.js')

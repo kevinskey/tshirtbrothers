@@ -33,6 +33,7 @@ import ShopClosedBanner from '@/components/ShopClosedBanner';
 // HomePage and NotFoundPage stay eager: the first is the LCP route, where an
 // extra round trip is exactly what we are trying to avoid, and the second is
 // what the prerendered 404.html renders.
+const ShopPricingPage = lazy(() => import('@/pages/ShopPricingPage'));
 const AboutPage = lazy(() => import('@/pages/AboutPage'));
 const AccountPage = lazy(() => import('@/pages/AccountPage'));
 const AdminDtfOrdersPage = lazy(() => import('@/pages/AdminDtfOrdersPage'));
@@ -228,6 +229,7 @@ function App() {
               Keep /instant-quote as a redirect for any links already in the wild. */}
           {/* /quote is the mobile-first Easy Quote card wizard; the full
               live-pricing calculator survives at /quote/classic. */}
+          <Route path="/pricing" element={<ShopPricingPage />} />
           <Route path="/quote" element={<EasyQuotePage />} />
           {/* Embroidery is quoted by stitch count after a paid digitization,
               so it gets its own path rather than a lane in the wizard. */}

@@ -15,7 +15,7 @@ export type VerticalLanding = {
   examples: string[];     // Bullets of typical use cases
   recommendedMethod: string;
   recommendedGarment: string;
-  pricingHint: string;    // "From $11/shirt at 24+" style
+  pricingHint: string;    // Price-free fallback for metadata and unavailable menus
   cta: { label: string; to: string };
 
   // ─── Optional depth (added 2026-10-23, AEO/SEO pass) ──────────────
@@ -39,7 +39,7 @@ export type VerticalLanding = {
 
   /**
    * Questions in the customer's own words, with answers that must stay
-   * consistent with /faq — those numbers are the published ones. These
+   * consistent with /faq and the current price list. These
    * also become FAQPage structured data on the route, so every answer
    * has to be true and self-contained (no "see above").
    */
@@ -67,7 +67,7 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
     ],
     recommendedMethod: 'DTF for full-color art, screen printing for 1-2 color text at 50+',
     recommendedGarment: 'Gildan Heavy Cotton or Comfort Colors for events',
-    pricingHint: 'From $11/shirt at 24+',
+    pricingHint: 'See group shirt prices',
     cta: { label: 'Quote My Church Order', to: '/quote' },
   },
   {
@@ -87,7 +87,7 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
     ],
     recommendedMethod: 'DTF — handles full-color photos, family crests, and mixed sizes well',
     recommendedGarment: 'Gildan Softstyle or Comfort Colors',
-    pricingHint: 'From $13/shirt at 24+',
+    pricingHint: 'See family reunion shirt prices',
     cta: { label: 'Quote My Reunion', to: '/quote' },
   },
   {
@@ -107,7 +107,7 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
     ],
     recommendedMethod: 'Screen printing for solid-color jerseys; HTV for numbers/names',
     recommendedGarment: "Augusta or Badger for performance; Gildan for practice",
-    pricingHint: 'From $14/shirt at 24+ (numbered)',
+    pricingHint: 'See name and number pricing',
     cta: { label: 'Quote My Team Order', to: '/quote' },
   },
   {
@@ -127,7 +127,7 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
     ],
     recommendedMethod: 'Screen printing at 50+ for bulk; DTF below that',
     recommendedGarment: 'Gildan Heavy Cotton or Bella+Canvas for premium feel',
-    pricingHint: 'From $9/shirt at 50+',
+    pricingHint: 'See bulk screen printing prices',
     cta: { label: 'Quote My School Order', to: '/quote' },
   },
   {
@@ -147,7 +147,7 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
     ],
     recommendedMethod: 'Embroidery for polos/jackets; DTF or screen for staff tees',
     recommendedGarment: 'Port Authority polos, Carhartt for trades, Gildan for casual',
-    pricingHint: 'Polos with logo from $22 each',
+    pricingHint: 'See embroidered polo prices',
     cta: { label: 'Quote My Business Order', to: '/quote' },
   },
   {
@@ -167,7 +167,7 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
     ],
     recommendedMethod: 'DTF for letters, photos, and full-color graphics',
     recommendedGarment: 'Bella+Canvas or Comfort Colors for premium feel',
-    pricingHint: 'From $14/shirt at 24+',
+    pricingHint: 'See chapter shirt prices',
     cta: { label: 'Quote My Greek Order', to: '/quote' },
   },
   {
@@ -187,7 +187,7 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
     ],
     recommendedMethod: 'DTF for full-color tributes and photos',
     recommendedGarment: 'Gildan Softstyle or Comfort Colors',
-    pricingHint: 'From $12/shirt at 24+',
+    pricingHint: 'See fundraiser shirt prices',
     cta: { label: 'Quote My Fundraiser', to: '/quote' },
   },
   {
@@ -207,17 +207,12 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
     ],
     recommendedMethod: 'DTF — full-color, low quantity, no setup fees',
     recommendedGarment: 'Bella+Canvas or Comfort Colors',
-    pricingHint: 'From $15/shirt for small orders',
+    pricingHint: 'See small order prices',
     cta: { label: 'Quote My Birthday Shirts', to: '/quote' },
   },
 
   // ─────────────────────────────────────────────────────────────────────
-  // Added 2026-10-23. These four fill the gaps the AEO audit found: real
-  // customer questions with no page to answer them. Every figure below
-  // is taken from /faq (the published numbers), the live DTF pricing
-  // config, or the embroidery quote page — nothing is invented. Turn-
-  // around language is deliberately hedged where the system hedges it:
-  // same-day is "call ahead to confirm", not a guarantee.
+  // Prices come from the shop menu. Confirm the schedule before offering same-day pickup.
   // ─────────────────────────────────────────────────────────────────────
   {
     slug: 'rush-orders',
@@ -226,9 +221,9 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
     heroLine: 'Need shirts in days, not weeks? Tell us your deadline and we will tell you straight whether we can hit it.',
     introHeading: 'How rush printing actually works here',
     intro:
-      "Most rush jobs fail for a boring reason: the shop says yes without checking the schedule, then misses the date. We would rather give you a real answer in an hour. Tell us the quantity, the deadline, and whether you need the shirts in hand or just the transfers, and we will tell you what is genuinely possible. Standard turnaround is 2–7 business days from an approved mockup. Rush work under 48 hours adds 20–30% to the base price because it means reordering the production schedule around you. The fastest path is almost always DTF, and if you are local to Fairburn, picking up instead of shipping buys you a full day back.",
+      "Tell us your quantity, your pickup deadline and whether you need finished shirts or transfers to press yourself. Standard orders take 2–7 business days after mockup approval. For a tighter deadline, we check stock and production time first. Picking up in Fairburn can save shipping time.",
     methodDetail:
-      "DTF transfer sheets are the one thing we can genuinely turn around same day, because they skip screens, drying and garment handling entirely. The configured tiers are Standard (ready in 2 business days), Rush (next business day, ordered by 11:00 AM) and Hot Rush (same day, ordered by 10:00 AM) — all Monday to Friday, priced per foot of 22-inch sheet. If you already have blanks, that is often the whole answer: order transfers on Hot Rush, press them yourself that afternoon. Printed-and-pressed garments take longer because the shirts themselves have to be sourced, printed, cured and folded, so for those we quote the date explicitly rather than promising a tier.",
+      "DTF gang sheets are priced per foot by width and turnaround. Check the DTF shop for current order cutoffs and call us to confirm the width, price and pickup time. If you need us to supply and press the shirts, we will confirm a separate completion time.",
     examples: [
       'Event is this weekend and the shirts never got ordered',
       'Funeral and memorial shirts on short notice',
@@ -257,11 +252,11 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
       },
       {
         q: 'Can you print custom shirts the same day?',
-        a: 'Sometimes, and only for small runs. Same-day is realistic for DTF transfer sheets ordered before 10:00 AM on a weekday, and occasionally for small DTF garment runs collected locally in Fairburn. Call ahead so we can confirm against the day\'s schedule before you count on it — we would rather say no than miss your date.',
+        a: 'Sometimes, and only for small runs. Same-day is realistic for DTF transfer sheets ordered before the weekday cutoff, and occasionally for small DTF garment runs collected locally in Fairburn. Call ahead so we can confirm against the day\'s schedule before you count on it — we would rather say no than miss your date.',
       },
       {
         q: 'How much extra does a rush order cost?',
-        a: 'Rush jobs that need to turn in under 48 hours add roughly 20–30% to the base price, because they mean rescheduling other work. DTF transfer sheets are priced by tier instead: Rush is next business day ordered by 11:00 AM, Hot Rush is same day ordered by 10:00 AM, both quoted per foot. There is no charge for asking whether a date is possible.',
+        a: "For finished shirts, the rush fee is a percentage of production charges. One-time setup fees are separate. DTF gang sheets have a per-foot rate for each turnaround, so there is no second rush fee. Check the current prices and call us to confirm the deadline.",
       },
       {
         q: 'What is the fastest way to get custom shirts?',
@@ -274,7 +269,7 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
     ],
     recommendedMethod: 'DTF — no screens to burn, so it is the only genuinely same-day method',
     recommendedGarment: 'Whatever we have on hand, or bring your own blanks',
-    pricingHint: 'Rush under 48h adds 20–30%',
+    pricingHint: 'Check rush rates and availability',
     cta: { label: 'Tell Us Your Deadline', to: '/quote' },
   },
   {
@@ -286,7 +281,7 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
     intro:
       "Atlanta homecoming season is its own economy, and we are twenty-five minutes from the Atlanta University Center. We print for student organizations, alumni chapters, bands, line groups, departments and families who all want the same thing: apparel that looks like it was designed on purpose and arrives before the weekend it was made for. Homecoming work is unusually deadline-driven and unusually design-heavy, which is a combination a lot of shops handle badly.",
     methodDetail:
-      "Most homecoming art is full-color, gradient-heavy or photo-based, which makes DTF the default — there are no per-color setup charges, so a six-color design costs the same to set up as a one-color design. Screen printing becomes the cheaper choice once you are past roughly 50 shirts with a simple one- or two-color design, which is common for band and volunteer shirts. For alumni polos, jackets and bags we embroider instead, priced by stitch count.",
+      "Most homecoming art is full-color, gradient-heavy or photo-based, which makes DTF the default — there are no per-color setup charges, so a six-color design costs the same to set up as a one-color design. Compare screen printing for larger runs of simple band or volunteer shirts. For alumni polos, jackets and bags we embroider instead, priced by stitch count.",
     examples: [
       'Homecoming weekend shirts and hoodies',
       'Alumni chapter and reunion-year apparel',
@@ -304,7 +299,7 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
       'A group web store so each person orders and pays their own size',
     ],
     process: [
-      { step: 'Send the design or the idea', detail: 'Finished art, a rough sketch, or just a concept and your colors. If the file needs vectorizing there is usually a $20–$50 one-time art fee, quoted before any work starts.' },
+      { step: 'Send the design or the idea', detail: "Send finished artwork, a rough sketch or your idea and colors. We quote any one-time vector artwork fee before starting." },
       { step: 'Lock sizes early', detail: 'Size spread is what delays group orders, not printing. For larger groups we can open a web store so everyone submits their own size and pays individually.' },
       { step: 'Approve a mockup', detail: 'Nothing goes on a press without your written approval. Turnaround is counted from that approval.' },
       { step: 'Collect or ship', detail: 'Free pickup at the Fairburn shop, or we ship anywhere in the continental US — free over $150.' },
@@ -312,7 +307,7 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
     faqs: [
       {
         q: 'Where can I get homecoming shirts printed in Atlanta?',
-        a: 'We print homecoming and HBCU apparel from our shop in Fairburn, GA, about twenty-five minutes from the Atlanta University Center, and ship nationwide for alumni chapters outside Georgia. We handle student organizations, alumni groups, bands and families, with no minimum order.',
+        a: 'We print homecoming and HBCU apparel from our shop in Fairburn, GA, about twenty-five minutes from the Atlanta University Center, and ship nationwide for alumni chapters outside Georgia. We handle student organizations, alumni groups, bands and families. DTF shirts are available individually.',
       },
       {
         q: 'Can you print Greek letters and organization marks?',
@@ -333,7 +328,7 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
     ],
     recommendedMethod: 'DTF for full-color art; screen printing past ~50 simple shirts',
     recommendedGarment: 'Comfort Colors or Bella+Canvas; embroidered polos for alumni',
-    pricingHint: 'From $14/shirt at 24+',
+    pricingHint: 'See homecoming shirt prices',
     cta: { label: 'Quote Our Homecoming Order', to: '/quote' },
   },
   {
@@ -343,9 +338,9 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
     heroLine: 'Stitched logos on polos, caps, jackets and workwear — priced by stitch count, not by colour.',
     introHeading: 'Embroidery for staff uniforms and branded apparel',
     intro:
-      "Embroidery is what you want when the apparel has to look professional for a year rather than a weekend. Thread does not crack, fade or peel the way a print eventually will, which is why uniforms, caps and outerwear are almost always stitched rather than printed. We run multi-needle embroidery on polos, button-downs, caps, beanies, quarter-zips, jackets, aprons and bags for businesses across the south Atlanta metro — and because embroidery is priced by stitch count rather than by number of colours, a detailed multi-colour logo costs no more to stitch than a simple one of the same size.",
+      "We embroider polos, caps, quarter-zips, jackets, aprons and bags for teams across south Atlanta. The garment, placement, quantity and stitch count determine your price. A dense logo can take more stitches than a simple one of the same size.",
     methodDetail:
-      "Embroidery needs a stitch file, not an image file. If you already have a DST, PES or EMB file we use it and there is no digitizing charge. If you do not, we digitize your logo for $25 per design — a one-time cost, after which that file is on record for every future reorder. From there the quote is driven by stitch count, which follows the physical size of the design: a left-chest logo is far cheaper to stitch than a full back. For very large or very detailed artwork we will tell you when a design needs simplifying to stitch cleanly at the size you want, because some fine detail simply does not survive in thread.",
+      "Send a DST, PES or EMB file if you have one. We’ll check whether it suits the garment and logo size. A usable file saves you the one-time digitizing fee. If you only have a logo image, we can prepare the stitch file and keep it on record for repeat orders.",
     examples: [
       'Embroidered staff polos and button-downs',
       'Caps, beanies and visors with a stitched logo',
@@ -363,7 +358,7 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
       'A business web store so staff can reorder their own sizes',
     ],
     process: [
-      { step: 'Send your logo', detail: 'Any format to start. We will tell you whether it is already stitch-ready or needs digitizing at $25 per design.' },
+      { step: 'Send your logo', detail: "Send an image or your existing stitch file. We will confirm any digitizing charge before starting." },
       { step: 'Pick garments and placement', detail: 'Polo, cap, jacket or your own stock, and where the logo sits. Placement changes the stitch count and therefore the price.' },
       { step: 'Get a stitch-count quote', detail: 'Priced from the digitized file\'s actual stitch count, so the number you get is the number you pay.' },
       { step: 'Approve a sewn-out proof', detail: 'For a first run we can stitch a proof before committing the full order — worth doing when the logo has fine detail.' },
@@ -376,11 +371,11 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
       },
       {
         q: 'How much does embroidery cost?',
-        a: 'Embroidery is quoted from stitch count plus the garment, so the price follows how large and dense the design is rather than how many colours it has. If your logo has never been embroidered before there is a one-time $25 digitizing charge per design to convert it into a stitch file; if you already have a DST, PES or EMB file there is no digitizing charge at all.',
+        a: "Your price depends on the garment, quantity and stitches per logo. Check the current embroidery rates for stock polos, hats or decoration on an approved item you supply. New designs may also need a one-time digitizing fee.",
       },
       {
         q: 'What is digitizing and do I need it?',
-        a: 'Digitizing converts your logo into a stitch file that tells the machine where to put every needle penetration. An embroidery machine cannot read a PNG or an AI file. It costs $25 per design, happens once, and the resulting file is kept on record so every reorder of that logo skips the charge.',
+        a: "Digitizing turns artwork into instructions for an embroidery machine. We charge once per new design and keep that file for reorders. If you supply a usable stitch file for your chosen size and placement, we skip the digitizing fee.",
       },
       {
         q: 'Can you embroider garments I already own?',
@@ -397,7 +392,7 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
     ],
     recommendedMethod: 'Multi-needle embroidery, priced by stitch count',
     recommendedGarment: 'Piqué polos and structured caps; quarter-zips for outerwear',
-    pricingHint: '$25 one-time digitizing, then by stitch count',
+    pricingHint: 'See digitizing and embroidery rates',
     cta: { label: 'Get an Embroidery Quote', to: '/embroidery' },
   },
   {
@@ -407,9 +402,9 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
     heroLine: 'One shirt or five. No minimum, no setup fee, no being told to come back with a bigger order.',
     introHeading: 'Why we take orders most shops turn away',
     intro:
-      "A lot of print shops set a 12 or 24 piece minimum, which is why a single memorial shirt, one birthday tee or five shirts for a small team is so hard to get printed. We do not have a minimum. We will print one shirt. What is honest to say up front is that small orders cost more per shirt than big ones — the artwork prep, the mockup and the machine setup take the same time for one shirt as for a hundred, so that cost is spread over fewer pieces. That is arithmetic, not a policy, and it is why a single shirt lands around $25–$32 while the same shirt at 100+ pieces is in the $8–$12 range.",
+      "We print single birthday tees, memorial shirts, team samples and small group orders. A one-shirt order takes many of the same steps as a large run, including artwork checks, a mockup and press preparation. When more shirts share the same design, those costs spread across the order.",
     methodDetail:
-      "Small orders are almost always DTF, because DTF has no per-colour setup. Screen printing needs a separate screen burned for every colour in the design, and at low quantities those setup costs dominate the price — a two-colour screen-printed design makes no economic sense at five shirts. DTF prints your full-colour artwork onto transfer film and heat-presses it, so a five-shirt order with a photographic design is completely routine. Screen printing only becomes the cheaper choice somewhere around 50 shirts with a simple design, and we will tell you when you have crossed that line.",
+      "For a short run, we usually print full-color artwork onto DTF film and heat-press it onto the shirt. There is no separate setup charge for each color. For larger runs with a simple design, we can compare screen printing with DTF.",
     examples: [
       'A single custom shirt as a gift',
       'Memorial and celebration-of-life shirts for immediate family',
@@ -424,7 +419,7 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
       'Mixed sizes and mixed garment colours across a handful of shirts',
       'Design it yourself in the free Design Studio',
       'Bring your own garment for us to print on',
-      'Free local pickup in Fairburn, so there is no shipping cost on a $30 order',
+      'Free local pickup in Fairburn',
     ],
     process: [
       { step: 'Design it or send it', detail: 'Build it yourself in the free Design Studio, or send any artwork you already have. A 300 dpi PNG with a transparent background is ideal.' },
@@ -439,11 +434,11 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
       },
       {
         q: 'How much does it cost to print one custom t-shirt?',
-        a: 'A single shirt with a print in one location runs roughly $25–$32 depending on which garment you choose. There is no separate setup fee on top of that, and no per-colour charge, because small orders are printed with DTF rather than screens.',
+        a: "The single-shirt price covers a standard tee with one full-color DTF print. Different garments, a second print or a rush deadline can change the total. Use the quote calculator with quantity set to one for your order.",
       },
       {
         q: 'How much does it cost to print 25 custom t-shirts?',
-        a: 'At 24 shirts and up you are in the $14–$18 per shirt range depending on garment, print method and how many locations the design prints in, so 25 shirts lands roughly in the $350–$450 bracket. Bulk pricing starts at 24, so 25 shirts is just past the first real price break. Use the instant quote calculator for a live figure on your specific garment and design.',
+        a: "Enter 25 shirts in the quote calculator. For a simple one-color print, compare the total for screen printing and DTF. For a photo or a design with many colors, start with DTF. Add any back prints or extended sizes before comparing the totals.",
       },
       {
         q: 'Can I get just five shirts printed?',
@@ -460,7 +455,7 @@ export const VERTICAL_LANDINGS: VerticalLanding[] = [
     ],
     recommendedMethod: 'DTF — no screens, so no setup cost to spread over few shirts',
     recommendedGarment: 'Bella+Canvas or Gildan Heavy Cotton',
-    pricingHint: 'Single shirts around $25–$32',
+    pricingHint: 'See single shirt prices',
     cta: { label: 'Price My Small Order', to: '/quote' },
   },
 ];

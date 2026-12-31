@@ -2,103 +2,62 @@ import { Link } from 'react-router-dom';
 import Layout from '@/components/layout/Layout';
 import Seo from '@/components/Seo';
 import GoogleRatingChip from '@/components/GoogleRatingChip';
-import { BUSINESS, LOCATION, DTF_GANG_SHEET } from '@/data/businessFacts';
+import { BUSINESS, LOCATION } from '@/data/businessFacts';
+import { dtfWidths, sheetCents, sheetLabel, startingSheet, useDtfConfig } from '@/lib/dtfStorePricing';
 import { Clock, MapPin, Ruler, Truck, CheckCircle2, Phone } from 'lucide-react';
 
-/**
- * /dtf-transfers-atlanta — the commercial-intent DTF landing page.
- *
- * Why this exists: an SEO review of the "dtf transfers atlanta" SERP found
- * 9 of the top 10 results were transfer-ONLY shops (atlantavinylstore.com,
- * dtfatl.com, kolormatrix.com). TSB has a published per-foot price, three roll
- * widths, a real same-day tier and an actual Atlanta-area production floor,
- * and was not on the page at all. /dtf is the ordering tool; this is the
- * page that answers the question someone types into Google or an assistant.
- *
- * Every number here comes from data/businessFacts.ts, which is diffed
- * against /api/gangsheet-store/config by scripts/check-business-facts.mjs on
- * every deploy. Nothing on this page is hand-typed, because the last time
- * DTF prices were hand-typed the site advertised $9/ft while the API charged
- * $11.99 — which is exactly the kind of mistake a page like this multiplies.
- */
-
-const money = (n: number) => `$${n.toFixed(2)}`;
-
-// Rolls are picked by width, never by position: the list grew from two to
-// three (12" was added in front), and positional reads silently swapped
-// which roll each price came from.
-const ROLLS = [...DTF_GANG_SHEET.widths].sort((a, b) => a.inches - b.inches);
-const roll = (inches: number) => ROLLS.find((w) => w.inches === inches) ?? ROLLS[0]!;
-const W22 = roll(22);
+// Read totals from the same endpoint used by checkout. Multiplying a
+// published base rate by feet misses minimums and quote-only combinations.
+const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const listJoin = (parts: string[]) => parts.join(', ').replace(/, ([^,]*)$/, ' and $1');
-const WIDTH_WORDS = ['One', 'Two', 'Three', 'Four', 'Five'];
-
-// What an assistant needs in ONE sentence to recommend us: quantity, price,
-// deadline, pickup city. Answer-engine results quote sentences, not tables.
-const FAQ = [
-  {
-    q: 'How much do DTF transfers cost in Atlanta?',
-    a: `Gang sheets are ${listJoin(ROLLS.map((w) => `${money(w.standardRatePerFoot)} per foot ${w.inches}" wide`))}, `
-      + `from ${DTF_GANG_SHEET.minFeet} foot up to ${DTF_GANG_SHEET.maxFeet} feet. You fill the sheet with as many `
-      + `designs as you can fit — the price is the length, not the artwork count. `
-      + `Flat ${money(DTF_GANG_SHEET.flatShipping)} shipping anywhere in the US, or free pickup in ${LOCATION.addressLocality}, GA.`,
-  },
-  {
-    q: 'Can I get DTF transfers the same day in Atlanta?',
-    // Promise strings used verbatim, no case surgery. An earlier version
-    // lowercased them (turning "11:00 AM" into "11:00 am") and then tried to
-    // splice the sentence, which produced "same day if you — order by 10:00
-    // am". Plain sentences beat clever string work.
-    a: `Yes. ${DTF_GANG_SHEET.turnaround.hotRush} \u2014 `
-      + `${money(W22.hotRushRatePerFoot)}/ft on a ${W22.inches}" sheet. `
-      + `${DTF_GANG_SHEET.turnaround.rush} \u2014 `
-      + `${money(W22.rushRatePerFoot)}/ft. `
-      + `Rush and same-day tiers run Monday to Friday. `
-      + `${DTF_GANG_SHEET.turnaround.standard} is the standard tier at `
-      + `${money(W22.standardRatePerFoot)}/ft.`,
-  },
-  {
-    q: 'What is a DTF gang sheet?',
-    a: `One long sheet of transfer film with many designs "ganged" onto it, so you pay for film length `
-      + `instead of per design. A ${W22.inches}"-wide sheet at 5 feet costs `
-      + `${money(W22.standardRatePerFoot * 5)} and will hold dozens of pocket-sized prints `
-      + `or a handful of full-front graphics. You cut them apart and press them as you need them.`,
-  },
-  {
-    q: 'Do I need a minimum order for DTF transfers?',
-    a: `No. The minimum is ${DTF_GANG_SHEET.minFeet} foot of film — there is no garment minimum and no setup fee, `
-      + `which is the main reason DTF beats screen printing for small runs and for orders with lots of different designs.`,
-  },
-  {
-    q: 'Where do I pick up DTF transfers near Atlanta?',
-    a: `${LOCATION.streetAddress}, ${LOCATION.addressLocality}, ${LOCATION.addressRegion} ${LOCATION.postalCode} — `
-      + `just off I-85 south of the airport. Pickup is free. Call ${BUSINESS.phone} if you need it on a tight deadline.`,
-  },
-  {
-    q: 'Will DTF transfers work on polyester and blends?',
-    a: 'Yes — cotton, polyester, blends, canvas, and most performance fabrics. That is the practical advantage over '
-      + 'screen printing and over heat-transfer vinyl: one transfer type for nearly every garment in the catalog, '
-      + 'full colour, no colour-count surcharge.',
-  },
-];
-
-// A real ladder rather than "contact us for pricing". The SEO review found
-// exactly one local competitor publishing quantity pricing, and it ranks.
-const LENGTHS = [1, 2, 5, 10, 20];
 
 export default function DtfAtlantaPage() {
-  const lowPrice = Math.min(...ROLLS.map((w) => w.standardRatePerFoot));
-  const highPrice = Math.max(...ROLLS.map((w) => w.hotRushRatePerFoot));
+  const { data: config, isError } = useDtfConfig();
+  const rolls = dtfWidths(config);
+  const from = startingSheet(config);
+  const priceLabel = from === null ? 'Gang sheets by the foot' : `from ${money(from)} per sheet`;
+  const widthLabel = listJoin(rolls.map(w => `${w.in}″`));
+  const shipping = config ? `Flat ${money(config.shipping_flat_cents)} US shipping.` : 'See shipping at checkout.';
+  const lengths = config
+    ? [...new Set([config.min_ft, 2, 5, 10, 20, config.max_ft])]
+      .filter(n => n >= config.min_ft && n <= config.max_ft).sort((a, b) => a - b)
+    : [];
+  const standardTotals = rolls.flatMap(w => lengths.map(ft => sheetCents(w, ft, 'standard')))
+    .filter((value): value is number => value !== null);
+  const range = config ? `Choose ${config.min_ft}–${config.max_ft} whole feet of film.` : 'Choose whole feet of film.';
+  const timing = config
+    ? `${config.promises.standard}. ${config.promises.rush}. ${config.promises.hot_rush}. Rush tiers run Monday through Friday on eligible widths.`
+    : 'Check available speeds for your sheet size on the order page.';
+  const faq = [
+    {
+      q: 'How much do DTF transfers cost in Atlanta?',
+      a: `${from === null ? 'Check the order page for prices.' : `Standard gang sheets start at ${money(from)}.`} Width, length and turnaround determine the total. ${shipping} Pickup is free in ${LOCATION.addressLocality}.`,
+    },
+    { q: 'Can I get DTF transfers the same day in Atlanta?', a: timing },
+    {
+      q: 'What is a DTF gang sheet?',
+      a: 'A long sheet of transfer film holds multiple designs. Fit your artwork together on the sheet, then cut and press each design as needed.',
+    },
+    {
+      q: 'Do I need a minimum order for DTF transfers?',
+      a: `${range} The sheet total includes any minimum charge. You can mix as many designs as fit.`,
+    },
+    {
+      q: 'Where do I pick up DTF transfers near Atlanta?',
+      a: `${LOCATION.streetAddress}, ${LOCATION.addressLocality}, ${LOCATION.addressRegion} ${LOCATION.postalCode} — `
+        + `just off I-85 south of the airport. Pickup is free. Call ${BUSINESS.phone} if you need it on a tight deadline.`,
+    },
+    {
+      q: 'Will DTF transfers work on polyester and blends?',
+      a: 'Yes. Cotton, polyester, blends, canvas and many performance fabrics accept DTF. Test unfamiliar fabrics before pressing the full order.',
+    },
+  ];
 
   return (
     <Layout>
       <Seo
-        title={`DTF Transfers in Atlanta — ${DTF_GANG_SHEET.fromPriceLabel} Gang Sheets | ${BUSINESS.name}`}
-        description={
-          `DTF gang sheets from ${DTF_GANG_SHEET.fromPriceLabel}. `
-          + `${DTF_GANG_SHEET.turnaround.hotRush}. No minimums, no setup fees, `
-          + `free pickup in ${LOCATION.addressLocality} GA or flat ${money(DTF_GANG_SHEET.flatShipping)} shipping.`
-        }
+        title={`DTF Transfers in Atlanta — ${priceLabel} | ${BUSINESS.name}`}
+        description={`Order DTF transfers by the foot with free pickup in ${LOCATION.addressLocality}, GA. Compare sheet prices and rush options. ${shipping}`}
         path="/dtf-transfers-atlanta"
       />
 
@@ -115,7 +74,7 @@ export default function DtfAtlantaPage() {
               {
                 '@type': 'FAQPage',
                 '@id': 'https://tshirtbrothers.com/dtf-transfers-atlanta#faq',
-                mainEntity: FAQ.map((f) => ({
+                mainEntity: faq.map((f) => ({
                   '@type': 'Question',
                   name: f.q,
                   acceptedAnswer: { '@type': 'Answer', text: f.a },
@@ -139,15 +98,15 @@ export default function DtfAtlantaPage() {
                 serviceType: 'DTF transfer printing',
                 provider: { '@id': 'https://tshirtbrothers.com/#business' },
                 areaServed: { '@type': 'City', name: 'Atlanta' },
-                offers: {
+                offers: standardTotals.length && !config?.closure?.closed && config?.tiers.standard.available ? {
                   '@type': 'AggregateOffer',
                   priceCurrency: 'USD',
-                  lowPrice: lowPrice.toFixed(2),
-                  highPrice: highPrice.toFixed(2),
-                  unitText: 'foot',
+                  lowPrice: (Math.min(...standardTotals) / 100).toFixed(2),
+                  highPrice: (Math.max(...standardTotals) / 100).toFixed(2),
+                  unitText: 'sheet',
                   availability: 'https://schema.org/InStock',
                   seller: { '@id': 'https://tshirtbrothers.com/#business' },
-                },
+                } : undefined,
               },
             ],
           }),
@@ -163,12 +122,11 @@ export default function DtfAtlantaPage() {
           </p>
           <h1 className="mt-4 font-display text-3xl font-black leading-tight sm:text-5xl">
             DTF transfers in Atlanta,{' '}
-            <span className="text-orange-400">{DTF_GANG_SHEET.fromPriceLabel}</span>
+            <span className="text-orange-400">{priceLabel}</span>
           </h1>
           <p className="mt-4 max-w-2xl text-lg text-gray-200">
-            Gang sheets printed on our own floor in {LOCATION.addressLocality}. Fill the sheet with as many
-            designs as you can fit &mdash; you pay for the length, not the artwork count. No minimums, no
-            setup fees, no colour-count surcharge.
+            Combine full-color logos, names and photos on one sheet. Choose a width, compare turnaround
+            options and see your total before checkout. Pickup is free in {LOCATION.addressLocality}.
           </p>
           <div className="mt-7 flex flex-col gap-3 sm:flex-row">
             <Link
@@ -195,12 +153,9 @@ export default function DtfAtlantaPage() {
       <section className="mx-auto max-w-5xl px-4 py-12">
         <div className="grid gap-4 sm:grid-cols-3">
           {[
-            // The promise strings already say "Ready next business day", so a
-            // "Next business day:" label in front of them read as
-            // "Next business day: ready next business day".
-            { icon: Clock, head: 'Same day available', body: `${DTF_GANG_SHEET.turnaround.hotRush}. ${DTF_GANG_SHEET.turnaround.rush}. ${DTF_GANG_SHEET.turnaround.standard} as standard. Rush tiers run Mon–Fri.` },
-            { icon: Ruler, head: `${WIDTH_WORDS[ROLLS.length - 1] ?? ROLLS.length} roll widths`, body: `${listJoin(ROLLS.map((w) => `${w.inches}" at ${money(w.standardRatePerFoot)}/ft`))}, from ${DTF_GANG_SHEET.minFeet} to ${DTF_GANG_SHEET.maxFeet} feet.` },
-            { icon: Truck, head: 'Pickup or ship', body: `Free pickup at ${LOCATION.streetAddress}, ${LOCATION.addressLocality}. Flat ${money(DTF_GANG_SHEET.flatShipping)} shipping anywhere in the US.` },
+            { icon: Clock, head: 'Turnaround', body: timing },
+            { icon: Ruler, head: 'Roll widths', body: `${widthLabel || 'See available widths at checkout'}. ${range}` },
+            { icon: Truck, head: 'Pickup or ship', body: `Free pickup at ${LOCATION.streetAddress}, ${LOCATION.addressLocality}. ${shipping}` },
           ].map((c) => (
             <div key={c.head} className="rounded-2xl border border-gray-200 bg-white p-5">
               <c.icon className="h-6 w-6 text-orange-600" />
@@ -216,37 +171,43 @@ export default function DtfAtlantaPage() {
         <div className="mx-auto max-w-5xl px-4 py-12">
           <h2 className="font-display text-2xl font-black text-gray-900">What it costs</h2>
           <p className="mt-2 max-w-2xl text-gray-600">
-            Real prices, not &ldquo;contact us for a quote&rdquo;. Standard turnaround
-            ({DTF_GANG_SHEET.turnaround.standard.toLowerCase()}); rush and same-day cost a little more per foot.
+            Standard sheet prices include any minimum charge. Confirm rush and same-day service for your size.
+            {config?.closure?.closed && <> {config.closure.message ?? 'Checkout is paused while the shop is closed.'}</>}
           </p>
-          <div className="mt-6 overflow-x-auto">
+          {config && !isError ? <div className="mt-6 overflow-x-auto">
             <table className="w-full min-w-[30rem] border-separate border-spacing-0 text-left text-sm">
               <caption className="sr-only">DTF gang sheet price by length and roll width</caption>
               <thead>
                 <tr className="text-xs uppercase tracking-wider text-gray-600">
                   <th scope="col" className="pb-2 pr-4 font-semibold">Length</th>
-                  {ROLLS.map((w) => (
-                    <th key={w.inches} scope="col" className="pb-2 pr-4 font-semibold">{w.inches}&quot; wide</th>
+                  {rolls.map((w) => (
+                    <th key={w.in} scope="col" className="pb-2 pr-4 font-semibold">{w.in}&quot; wide</th>
                   ))}
                 </tr>
               </thead>
               <tbody className="text-gray-900">
-                {LENGTHS.map((ft) => (
+                {lengths.map((ft) => (
                   <tr key={ft} className="border-t border-gray-200">
                     <th scope="row" className="py-3 pr-4 font-semibold">
                       {ft} {ft === 1 ? 'foot' : 'feet'}
                     </th>
-                    {ROLLS.map((w) => (
-                      <td key={w.inches} className="py-3 pr-4">{money(w.standardRatePerFoot * ft)}</td>
+                    {rolls.map((w) => (
+                      <td key={w.in} className="py-3 pr-4">
+                        {sheetCents(w, ft, 'standard') === null
+                          ? <a className="font-semibold text-orange-700 underline" href={`tel:${BUSINESS.phoneE164}`}>Request quote</a>
+                          : sheetLabel(w, ft, 'standard')}
+                      </td>
                     ))}
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
+          </div> : <p className="mt-4 text-gray-700" role="status">
+            {isError ? 'We could not load current prices. Please call for a quote.' : 'Loading current prices…'}
+          </p>}
           <p className="mt-4 text-sm text-gray-600">
-            Add flat {money(DTF_GANG_SHEET.flatShipping)} shipping, or collect it in {LOCATION.addressLocality} for free.
-            Need more than {DTF_GANG_SHEET.maxFeet} feet? Call {BUSINESS.phone} and we will run it as a production order.
+            {shipping} For special sizes or orders that require confirmation, call{' '}
+            <a href={`tel:${BUSINESS.phoneE164}`} className="font-semibold text-orange-700 underline">{BUSINESS.phone}</a>.
           </p>
         </div>
       </section>
@@ -281,7 +242,7 @@ export default function DtfAtlantaPage() {
         <div className="mx-auto max-w-3xl px-4 py-12">
           <h2 className="font-display text-2xl font-black text-gray-900">DTF questions we actually get</h2>
           <dl className="mt-6 divide-y divide-gray-200">
-            {FAQ.map((f) => (
+            {faq.map((f) => (
               <div key={f.q} className="py-5">
                 <dt className="font-display text-base font-bold text-gray-900">{f.q}</dt>
                 <dd className="mt-1.5 text-gray-700">{f.a}</dd>
@@ -296,8 +257,7 @@ export default function DtfAtlantaPage() {
         <div className="mx-auto max-w-5xl px-4 py-12 text-center">
           <h2 className="font-display text-2xl font-black sm:text-3xl">Build your sheet now</h2>
           <p className="mx-auto mt-3 max-w-xl text-orange-50">
-            Lay your designs out, see the price as you go, and choose pickup in {LOCATION.addressLocality} or
-            flat {money(DTF_GANG_SHEET.flatShipping)} shipping at checkout.
+            Lay out your designs, check the price and choose pickup in {LOCATION.addressLocality} or shipping at checkout.
           </p>
           <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
             <Link

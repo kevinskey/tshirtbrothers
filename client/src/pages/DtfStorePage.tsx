@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   Minus, Plus, Upload, Loader2, CheckCircle2, AlertTriangle,
@@ -10,34 +10,11 @@ import { AddressAutocompleteInput, AddressVerify } from '@/components/AddressAut
 import { logActivityOnce } from '@/lib/activity';
 import Seo from '@/components/Seo';
 
-/* ────────────────────────────────────────────────────────────────────── */
-/*  Types — mirror server/routes/gangsheetStore.js                        */
-/* ────────────────────────────────────────────────────────────────────── */
-
-type TierKey = 'standard' | 'rush' | 'hot_rush';
-type TierAvailability = { available: boolean; reason?: string };
-type SheetWidthOption = { in: number; px: number; rates: Record<TierKey, number> };
-type DtfConfig = {
-  rates: Record<TierKey, number>;          // cents / ft — the 22" ladder
-  // One entry per roll the store currently sells. Optional so a cached
-  // SPA bundle talking to an older server still renders (it falls back
-  // to `rates`, which has always been 22").
-  widths?: SheetWidthOption[];
-  tiers: Record<TierKey, TierAvailability>;
-  min_ft: number;
-  max_ft: number;
-  shipping_flat_cents: number;
-  promises: Record<TierKey, string>;
-  // Set from /admin. Absent on an older server, which never closes.
-  closure?: ShopClosure;
-};
-type ShopClosure = {
-  closed: boolean;
-  reopens_on?: string | null;
-  reopens_label?: string | null;
-  note?: string | null;
-  message?: string;
-};
+import { BUSINESS } from '@/data/businessFacts';
+import {
+  dtfWidths, sheetCents, sheetLabel, startingSheet, useDtfConfig,
+  type TierKey,
+} from '@/lib/dtfStorePricing';
 
 // fileName is display-only (never sent to the server) — carried along so a
 // sessionStorage-restored upload (see UPLOAD_STASH_KEY below) can render the
@@ -56,6 +33,7 @@ type ShipAddress = { line1: string; city: string; state: string; zip: string };
 // <uuid>-<width>x<height>.png) rather than trusting client-sent values.
 type CheckoutBody = {
   length_ft: number;
+  expected_total_cents: number;
   tier: TierKey;
   delivery: 'pickup' | 'ship';
   file_key: string;
@@ -241,16 +219,14 @@ export default function DtfStorePage() {
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const fromBuilder = searchParams.get('from') === 'builder';
+  const requestedTier = searchParams.get('tier');
+  const requestedWidth = Number(searchParams.get('width'));
+  const requestedFt = Number(searchParams.get('feet'));
 
-  const { data: config, isLoading: configLoading, isError: configError } = useQuery<DtfConfig>({
-    queryKey: ['dtf-config'],
-    queryFn: async () => {
-      const r = await fetch('/api/gangsheet-store/config');
-      if (!r.ok) throw new Error('Failed to load pricing');
-      return r.json();
-    },
-    staleTime: 60 * 1000,
-  });
+  const { data: config, isLoading: configLoading, isError: configError } = useDtfConfig();
+  const [previewWidth, setPreviewWidth] = useState(() =>
+    ROLL_WIDTHS_IN.some(w => w === requestedWidth) ? requestedWidth : 22,
+  );
 
   // Length + tier default once config resolves — null sentinels gate the
   // form render until we know real min/max/availability instead of
@@ -272,13 +248,15 @@ export default function DtfStorePage() {
     setLengthFt((prev) => {
       if (prev !== null) return prev;
       if (stash) return clamp(Math.ceil(stash.height_px / 3600), config.min_ft, config.max_ft);
+      if (Number.isInteger(requestedFt) && requestedFt >= config.min_ft && requestedFt <= config.max_ft) return requestedFt;
       return clamp(5, config.min_ft, config.max_ft);
     });
     setTier((prev) => {
       if (prev !== null) return prev;
-      return TIER_ORDER.find((t) => config.tiers[t].available) ?? 'standard';
+      const requested = TIER_ORDER.find(t => t === requestedTier && config.tiers[t].available);
+      return requested ?? TIER_ORDER.find((t) => config.tiers[t].available) ?? 'standard';
     });
-  }, [config]);
+  }, [config, requestedTier, requestedFt]);
 
   const [delivery, setDelivery] = useState<'pickup' | 'ship'>('pickup');
   const [shipAddr, setShipAddr] = useState<ShipAddress>({ line1: '', city: '', state: '', zip: '' });
@@ -403,7 +381,7 @@ export default function DtfStorePage() {
   }
 
   async function handleCheckout() {
-    if (!config || lengthFt === null || tier === null || !uploadedFile) return;
+    if (!config || lengthFt === null || tier === null || !uploadedFile || !canCheckout || totalCents === null) return;
     setCheckingOut(true);
     setCheckoutError(null);
     trackEvent('dtf-checkout-start', { ft: lengthFt, tier });
@@ -416,6 +394,7 @@ export default function DtfStorePage() {
 
     const body: CheckoutBody = {
       length_ft: lengthFt,
+      expected_total_cents: totalCents,
       tier,
       delivery,
       file_key: uploadedFile.file_key,
@@ -446,24 +425,23 @@ export default function DtfStorePage() {
     }
   }
 
-  /* ── Which roll, and therefore which rate ───────────────────────────
-     On this page the FILE decides the width — the server matches the
-     uploaded PNG to a roll and tells us which. Before an upload there's
-     nothing to go on, so the estimate shows the 22" ladder (the common
-     case) and re-prices the moment a 34" file lands. The server prices
-     the order independently off the same detected width, so a mismatch
-     here would surface as a wrong estimate, never a wrong charge. */
-  const widthOptions: SheetWidthOption[] = config
-    ? (config.widths?.length ? config.widths : [{ in: 22, px: 6600, rates: config.rates }])
-    : [];
-  const activeWidth = widthOptions.find((w) => w.in === uploadedFile?.width_in)
-    ?? widthOptions.find((w) => w.in === 22)
-    ?? widthOptions[0];
-  const ratesForSheet = activeWidth?.rates ?? config?.rates;
-  const rateCents = ratesForSheet && tier ? ratesForSheet[tier] : 0;
-  const lineTotalCents = (lengthFt ?? 0) * rateCents;
+  // Customers can preview a width before uploading. Once a sheet is
+  // attached, only its detected width can be priced or checked out.
+  const widthOptions = dtfWidths(config);
+  const widthIn = uploadedFile
+    ? (uploadedFile.width_in ?? rollFromWidthPx(uploadedFile.width_px))
+    : (widthOptions.some(w => w.in === previewWidth) ? previewWidth : 22);
+  const activeWidth = widthOptions.find(w => w.in === widthIn);
+  const lineTotalCents = lengthFt && tier ? sheetCents(activeWidth, lengthFt, tier) : null;
   const shippingCents = delivery === 'ship' ? (config?.shipping_flat_cents ?? 0) : 0;
-  const totalCents = lineTotalCents + shippingCents;
+  const totalCents = lineTotalCents === null ? null : lineTotalCents + shippingCents;
+  const tierAvailable = !!(tier && config?.tiers[tier].available);
+  const fileFits = !uploadedFile || (!!lengthFt && uploadedFile.height_px <= lengthFt * 3600 * 1.02);
+  const quoteHelp = (
+    <a href={`tel:${BUSINESS.phoneE164}`} className="font-semibold text-orange-700 underline">
+      Call {BUSINESS.phone} for a quote
+    </a>
+  );
 
   const shipFieldsFilled = shipAddr.line1.trim() && shipAddr.city.trim() && shipAddr.state.trim() && shipAddr.zip.trim();
   const emailValid = EMAIL_RE.test(email.trim());
@@ -472,6 +450,7 @@ export default function DtfStorePage() {
   const phoneValid = phoneDigits >= 10 && phoneDigits <= 15;
   const shopClosed = !!config?.closure?.closed;
   const canCheckout = !shopClosed
+    && !configError && tierAvailable && fileFits && totalCents !== null
     && !!uploadedFile
     && agree
     && !!name.trim()
@@ -483,6 +462,8 @@ export default function DtfStorePage() {
   // Spelled out under the button so a greyed-out Checkout is never a mystery.
   const missing = [
     !uploadedFile && 'your sheet',
+    !tierAvailable && 'an available turnaround',
+    !fileFits && 'enough length for your file',
     !name.trim() && 'name',
     !emailValid && 'email',
     !phoneValid && 'phone',
@@ -490,11 +471,7 @@ export default function DtfStorePage() {
     !agree && 'the artwork agreement',
   ].filter(Boolean) as string[];
 
-  // "From" is the cheapest roll on offer today, so it drops to the 12"
-  // rate while that roll is on and goes back to 22" if it's switched off.
-  const heroRate = config
-    ? money(Math.min(...(widthOptions.length ? widthOptions.map((w) => w.rates.standard) : [config.rates.standard])))
-    : null;
+  const heroPrice = startingSheet(config);
   const heroWidths = (widthOptions.length ? widthOptions.map((w) => w.in) : [22])
     .join(', ').replace(/, ([^,]*)$/, ' or $1');
 
@@ -502,7 +479,7 @@ export default function DtfStorePage() {
     <Layout>
       <Seo
         title="DTF Transfers by the Foot · Order Gang Sheets Online · TShirt Brothers"
-        description="Upload your print-ready art and order a DTF gang sheet by the foot. Standard, Rush, and Hot Rush turnaround — priced and printed in Fairburn, GA."
+        description="Upload your print-ready art and order a DTF gang sheet by the foot. Check speed and price by sheet size. Pickup in Fairburn, GA or delivery in the US."
         path="/dtf"
       />
 
@@ -514,7 +491,7 @@ export default function DtfStorePage() {
         <div className="container mx-auto grid max-w-5xl grid-cols-1 items-stretch gap-6 px-4 sm:grid-cols-[1fr_auto] sm:gap-10">
           <div className="py-5 sm:py-14">
             <p className="text-[11px] sm:text-xs font-bold uppercase tracking-[0.25em] text-orange-400">
-              DTF transfers · printed in Atlanta
+              DTF transfers · Fairburn pickup
             </p>
             <h1
               className="mt-2 font-display text-2xl font-bold uppercase leading-tight tracking-tight sm:text-6xl"
@@ -525,7 +502,7 @@ export default function DtfStorePage() {
             </h1>
             <p className="mt-2 sm:mt-4 max-w-md text-sm leading-relaxed text-gray-300 sm:text-base">
               {heroWidths}-inch gang sheets at 300 DPI with white-ink underbase, hot-peel film
-              {heroRate && <>, from <strong className="text-white">{heroRate}/ft</strong></>}.
+              {heroPrice !== null && <>, from <strong className="text-white">{money(heroPrice)} per sheet</strong></>}.
             </p>
             {/* The ONLY fork on the page. The builder leads because most
                 customers do not have a print-ready 22" / 300 DPI PNG, and
@@ -746,6 +723,26 @@ export default function DtfStorePage() {
             {/* ── Length stepper ── */}
             <section className="rounded-2xl border-2 border-gray-200 bg-white p-4 sm:p-5">
               <h2 className="font-display text-base sm:text-lg font-bold text-gray-900">How long is your sheet?</h2>
+              {!uploadedFile && requestedWidth && requestedWidth !== widthIn && !widthOptions.some(w => w.in === requestedWidth) ? (
+                <p role="status" className="mt-2 text-sm text-amber-800">That width is unavailable. Pick another width or {quoteHelp}.</p>
+              ) : null}
+              {uploadedFile && requestedWidth && widthIn !== requestedWidth ? (
+                <p role="status" className="mt-2 text-sm text-amber-800">The attached sheet sets your width. Replace it to order a different size.</p>
+              ) : null}
+              {!uploadedFile && widthOptions.length > 1 && (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <span className="text-sm text-gray-600">Preview width</span>
+                  {widthOptions.map(w => (
+                    <button key={w.in} type="button" aria-pressed={widthIn === w.in}
+                      onClick={() => setPreviewWidth(w.in)}
+                      className={`rounded-lg border px-3 py-2 text-sm font-semibold ${widthIn === w.in
+                        ? 'border-orange-500 bg-orange-50 text-orange-700' : 'border-gray-300 text-gray-600'}`}>
+                      {w.in}&Prime;
+                    </button>
+                  ))}
+                  <p className="w-full text-xs text-gray-500">The width of your uploaded file sets the final price.</p>
+                </div>
+              )}
               <div className="mt-3 flex items-center gap-3">
                 <button
                   type="button"
@@ -780,7 +777,7 @@ export default function DtfStorePage() {
                   <Plus className="h-5 w-5" />
                 </button>
                 <p className="ml-2 text-sm text-gray-600">
-                  {uploadedFile?.width_in ?? 22}&quot; × <strong className="text-gray-900">{lengthFt} ft</strong>
+                  {widthIn}&quot; × <strong className="text-gray-900">{lengthFt} ft</strong>
                 </p>
               </div>
               {/* Jump buttons. The ±1 stepper was fine when the ceiling was
@@ -820,18 +817,22 @@ export default function DtfStorePage() {
             {/* ── Tier pills ── */}
             <section className="rounded-2xl border-2 border-gray-200 bg-white p-4 sm:p-5">
               <h2 className="font-display text-base sm:text-lg font-bold text-gray-900">Turnaround</h2>
+              {TIER_ORDER.some(t => t === requestedTier && !config.tiers[t].available) && !shopClosed && (
+                <p role="status" className="mt-2 text-sm text-amber-800">Your requested turnaround is unavailable. Review the options below.</p>
+              )}
               <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {TIER_ORDER.map((t) => {
                   const info = config.tiers[t];
+                  const quoted = sheetCents(activeWidth, lengthFt, t) !== null;
                   const selected = tier === t;
                   return (
                     <button
                       key={t}
                       type="button"
-                      disabled={!info.available}
+                      disabled={!info.available || !quoted}
                       onClick={() => { setTier(t); trackEvent('dtf-tier-pick', { tier: t }); }}
                       className={`rounded-xl border-2 p-3 text-left transition ${
-                        !info.available
+                        !info.available || !quoted
                           ? 'cursor-not-allowed border-gray-200 bg-gray-50 opacity-60'
                           : selected
                             ? 'border-orange-600 bg-orange-50 shadow-sm'
@@ -839,8 +840,8 @@ export default function DtfStorePage() {
                       }`}
                     >
                       <span className="block font-display text-sm font-bold text-gray-900">{TIER_LABEL[t]}</span>
-                      <span className="block text-xs text-gray-600">{money((ratesForSheet ?? config.rates)[t])}/ft</span>
-                      <span className="mt-1 block text-[11px] text-gray-500">{config.promises[t]}</span>
+                      <span className="block text-xs text-gray-600">{sheetLabel(activeWidth, lengthFt, t)}</span>
+                      {quoted && <span className="mt-1 block text-[11px] text-gray-500">{config.promises[t]}</span>}
                       {!info.available && info.reason && (
                         <span className="mt-1 block text-[11px] font-semibold text-red-600">{info.reason}</span>
                       )}
@@ -848,6 +849,11 @@ export default function DtfStorePage() {
                   );
                 })}
               </div>
+              {TIER_ORDER.some(t => sheetCents(activeWidth, lengthFt, t) === null) && (
+                <p className="mt-3 text-sm text-gray-700">
+                  Some combinations need confirmation. {quoteHelp}.
+                </p>
+              )}
             </section>
 
             {/* ── Delivery pills ── */}
@@ -1023,7 +1029,7 @@ export default function DtfStorePage() {
                   <thead>
                     <tr className="text-xs uppercase tracking-wide text-gray-400">
                       <th className="pb-1 pr-4 font-semibold">Tier</th>
-                      <th className="pb-1 pr-4 font-semibold">Rate</th>
+                      <th className="pb-1 pr-4 font-semibold">{lengthFt} ft sheet</th>
                       <th className="pb-1 font-semibold">Promise</th>
                     </tr>
                   </thead>
@@ -1031,8 +1037,8 @@ export default function DtfStorePage() {
                     {TIER_ORDER.map((t) => (
                       <tr key={t} className="border-t border-gray-100">
                         <td className="py-1.5 pr-4 font-semibold text-gray-900">{TIER_LABEL[t]}</td>
-                        <td className="py-1.5 pr-4 text-gray-600">{money((ratesForSheet ?? config.rates)[t])}/ft</td>
-                        <td className="py-1.5 text-gray-600">{config.promises[t]}</td>
+                        <td className="py-1.5 pr-4 text-gray-600">{sheetLabel(activeWidth, lengthFt, t)}</td>
+                        <td className="py-1.5 text-gray-600">{sheetCents(activeWidth, lengthFt, t) === null ? 'Confirm by phone' : config.promises[t]}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1097,7 +1103,7 @@ export default function DtfStorePage() {
 
             {/* ── Cross-link to pressing quote ── */}
             <p className="text-center text-xs text-gray-500">
-              Want us to press these for you? $3/shirt — <Link to="/quote" className="text-orange-700 underline">start a quote</Link>.
+              Want us to press these for you? {config.press_only_cents != null && <>{money(config.press_only_cents)}/shirt · </>} <Link to="/quote" className="text-orange-700 underline">start a quote</Link>.
             </p>
           </div>
         )}
@@ -1109,9 +1115,15 @@ export default function DtfStorePage() {
           <div className="container mx-auto max-w-4xl lg:px-4 lg:pb-10">
             <div className="rounded-xl border border-gray-200 bg-white p-3 sm:p-5">
               <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-sm text-gray-700">
-                <span>{lengthFt} ft × {money(rateCents)} = <strong className="text-gray-900">{money(lineTotalCents)}</strong></span>
-                {shippingCents > 0 && <span>Shipping: {money(shippingCents)}</span>}
-                <span className="font-display text-lg font-bold text-gray-900">Total: {money(totalCents)}</span>
+                {lineTotalCents === null || totalCents === null ? (
+                  <span role="status">This size or turnaround needs confirmation. {quoteHelp}.</span>
+                ) : (
+                  <>
+                    <span>{widthIn}&Prime; × {lengthFt} ft · {TIER_LABEL[tier]} · <strong className="text-gray-900">{money(lineTotalCents)}</strong></span>
+                    {shippingCents > 0 && <span>Shipping: {money(shippingCents)}</span>}
+                    <span aria-live="polite" className="font-display text-lg font-bold text-gray-900">Total: {money(totalCents)}</span>
+                  </>
+                )}
               </div>
               {checkoutError && (
                 <p className="mt-2 flex items-start gap-1.5 text-sm text-red-600">
@@ -1130,7 +1142,7 @@ export default function DtfStorePage() {
                 <p className="mt-2 text-center text-xs text-amber-800">
                   {config?.closure?.message ?? "We're closed right now."}
                 </p>
-              ) : !checkingOut && !uploading && missing.length > 0 && (
+              ) : totalCents !== null && !checkingOut && !uploading && missing.length > 0 && (
                 <p className="mt-2 text-center text-xs text-gray-500">To checkout, complete: {missing.join(', ')}</p>
               )}
             </div>
@@ -1169,7 +1181,7 @@ export default function DtfStorePage() {
             ))}
           </div>
           <p className="mt-4 text-sm text-gray-500">
-            Don't want to press them yourself? We'll press your transfers onto garments for $3 each —{' '}
+            Need pressing? We can apply transfers to garments{config?.press_only_cents != null && <> for {money(config.press_only_cents)} each</>}.{' '}
             <Link to="/quote" className="text-orange-700 underline">start a quote</Link>.
           </p>
         </div>
@@ -1180,7 +1192,7 @@ export default function DtfStorePage() {
         <section className="border-t border-gray-200 bg-gray-50">
           <div className="container mx-auto max-w-5xl px-4 py-10 sm:py-14">
             <h2 className="font-display text-2xl font-bold text-gray-900 sm:text-3xl">Pick your speed</h2>
-            <p className="mt-1 text-sm text-gray-500">Same sheet, same quality — you're choosing how fast it comes off the printer.</p>
+            <p className="mt-1 text-sm text-gray-500">Totals for {lengthFt ?? config.min_ft} ft of film at each width. Shipping is extra. {quoteHelp}.</p>
             <div className="mt-6 grid gap-4 sm:grid-cols-3">
               {(['standard', 'rush', 'hot_rush'] as const).map((t) => (
                 <div
@@ -1197,8 +1209,8 @@ export default function DtfStorePage() {
                     <span className="text-right">
                       {widthOptions.map((w) => (
                         <span key={w.in} className="block leading-tight">
-                          <span className="font-display text-xl font-bold text-orange-600">{money(w.rates[t])}</span>
-                          <span className="text-xs font-medium text-gray-400">/ft · {w.in}&Prime;</span>
+                          <span className="text-xs font-medium text-gray-500">{w.in}&Prime; · </span>
+                          <span className="font-display text-base font-bold text-orange-700">{sheetLabel(w, lengthFt ?? config.min_ft, t)}</span>
                         </span>
                       ))}
                     </span>

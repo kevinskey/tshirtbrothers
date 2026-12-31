@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import Layout from '@/components/layout/Layout';
 import Seo from '@/components/Seo';
 import { logActivityOnce } from '@/lib/activity';
-import { DTF_GANG_SHEET } from '@/data/businessFacts';
+import type { InstantPriceResult } from '@/lib/api';
 import { retailPrice } from '@/lib/pricing';
 import {
   Shirt,
@@ -24,38 +24,18 @@ import {
 /*  Types — mirror server/routes/instantQuote.js                          */
 /* ────────────────────────────────────────────────────────────────────── */
 
-type Garment = { id: number; name: string; quality_tier: string; base_cost: number; image_url: string | null };
-type PrintMethod = { id: number; name: string; charges_per_color: boolean };
-type QuantityTier = { id: number; min_qty: number; max_qty: number | null; discount_pct: number };
-type Settings = { markup_multiplier: number; rush_surcharge_pct: number; standard_turnaround: number; rush_turnaround: number; size_upcharges?: Record<string, number> };
-type OptionsResponse = { garments: Garment[]; print_methods: PrintMethod[]; quantity_tiers: QuantityTier[]; settings: Settings };
-
-type CalcResponse = {
-  per_shirt: number;
-  total: number;
-  quantity: number;
-  turnaround_days: number;
-  breakdown: {
-    garment_cost_per_piece: number;
-    print_cost_per_piece: number;
-    num_locations: number;
-    colors_per_location: number;
-    base: number;
-    setup: number;
-    quantity_discount: number;
-    discount_pct: number;
-    rush_surcharge: number;
-    markup_multiplier: number;
-    subtotal: number;
-  };
-};
+type PrintMethod = { id: number | string; name: string; charges_per_color: boolean };
+type Settings = { press_only: number; standard_turnaround: number; included_stitches: number };
+type OptionsResponse = { print_methods: PrintMethod[]; settings: Settings };
+type CalcResponse = InstantPriceResult;
 
 type Inputs = {
   sizes: Array<{ size: string; quantity: number }>;
   color: string;
   garmentName: string;
   qualityTier: 'Standard' | 'Premium' | 'Ultra';
-  methodName: 'Screen Print' | 'DTF' | 'DTG' | 'Embroidery';
+  methodName: string;
+  stitches?: number;
   locations: { front: boolean; back: boolean; sleeve: boolean };
   colorsPerLocation: number;
   rush: boolean;
@@ -83,24 +63,19 @@ type CatalogProduct = {
 // Fields collected when the customer is quoting something that isn't in our
 // catalog — no size grid, no print method, just a free-form description +
 // quantity that the admin will review and price manually.
-// DTF pressing labor rate — auto-priced client-side for display. MUST match
-// PRESS_ONLY_RATE in server/routes/instantQuote.js, which is what actually
-// prices the saved quote (emails, admin, deposit).
-const PRESS_ONLY_RATE = 3;
-
 type CustomItemInputs = {
   description: string;
   quantity: string;
   notes: string;
-  // 'press-only' = DTF pressing service: quantity × $3 auto-priced; any
+  // 'press-only' = DTF pressing service: quantity × current rate; any
   // transfer PRINTING is still priced manually after art review.
   service?: 'press-only';
 };
 
 // Auto-priced portion of a custom item (0 for everything except pressing).
-function pressTotal(it: ItemDraft): number {
+function pressTotal(it: ItemDraft, rate: number): number {
   if (it.kind !== 'custom' || it.custom.service !== 'press-only') return 0;
-  return (parseInt(it.custom.quantity, 10) || 0) * PRESS_ONLY_RATE;
+  return (parseInt(it.custom.quantity, 10) || 0) * rate;
 }
 
 // Which shape of question set the item is currently in.
@@ -340,32 +315,34 @@ function newItem(initial?: Partial<Inputs>, kind: ItemKind = 'unset'): ItemDraft
 /*  Page                                                                   */
 /* ────────────────────────────────────────────────────────────────────── */
 
+function itemFromSearch(search: string): ItemDraft {
+  const params = new URLSearchParams(search);
+  const methods = ['DTF', 'DTG', 'Screen Print', 'Vinyl', 'Embroidery', 'Sublimation'];
+  const method = methods.find((value) => value === params.get('method') ||
+    value.toLowerCase().replace(' ', '-') === params.get('service'));
+  const qty = Number(params.get('qty'));
+  const colors = Number(params.get('colors'));
+  const hasQty = Number.isInteger(qty) && qty >= 1 && qty <= 1_000_000;
+  const item = newItem({
+    methodName: method ?? DEFAULT_INPUTS.methodName,
+    color: method === 'Sublimation' ? 'White' : DEFAULT_INPUTS.color,
+    colorsPerLocation: method === 'Screen Print' && Number.isInteger(colors) && colors >= 1 && colors <= 6 ? colors : 1,
+    sizes: hasQty ? [{ size: '', quantity: qty }] : DEFAULT_INPUTS.sizes,
+  }, method || hasQty || params.get('product') ? 'catalog' : 'unset');
+  return item;
+}
+
+function shopDate(): string {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York' }).format(new Date());
+}
+
 export default function InstantQuotePage() {
   useEffect(() => { logActivityOnce('quote_calculator_open'); }, []);
-  // ?service=dtf preselects the print method on the FIRST item only — so a
-  // customer landing from "Get a DTF Quote" doesn't have to re-pick.
-  const initialInputs = useMemo<Inputs>(() => {
-    if (typeof window === 'undefined') return DEFAULT_INPUTS;
-    const params = new URLSearchParams(window.location.search);
-    const service = params.get('service');
-    if (service === 'dtf') return { ...DEFAULT_INPUTS, methodName: 'DTF' };
-    if (service === 'embroidery') return { ...DEFAULT_INPUTS, methodName: 'Embroidery' };
-    if (service === 'screen-print') return { ...DEFAULT_INPUTS, methodName: 'Screen Print' };
-    if (service === 'dtg') return { ...DEFAULT_INPUTS, methodName: 'DTG' };
-    return DEFAULT_INPUTS;
-  }, []);
-
-  // First item: if the URL hints at a specific catalog product/service
-  // (?service=dtf, ?product=<ss_id>), the customer clearly wants a catalog
-  // quote — skip the type picker so their landing UX is unchanged. Otherwise
-  // start at 'unset' so they see "Catalog or Custom?" first.
-  const [items, setItems] = useState<ItemDraft[]>(() => {
-    const params = typeof window !== 'undefined'
-      ? new URLSearchParams(window.location.search)
-      : new URLSearchParams();
-    const hasCatalogHint = !!(params.get('service') || params.get('product'));
-    return [newItem(initialInputs, hasCatalogHint ? 'catalog' : 'unset')];
-  });
+  // The pricing page passes product choices only. Amounts are always
+  // recalculated on the server, and a total quantity never implies a size.
+  const [items, setItems] = useState<ItemDraft[]>(() => [
+    itemFromSearch(typeof window === 'undefined' ? '' : window.location.search),
+  ]);
   const [productPickerItemId, setProductPickerItemId] = useState<string | null>(null);
 
   // Customer arrives from /design with their freshly designed mockup. Read
@@ -514,7 +491,15 @@ export default function InstantQuotePage() {
       if (!r.ok) throw new Error('Failed to load pricing options');
       return r.json();
     },
-    staleTime: 5 * 60 * 1000,
+    staleTime: 30_000,
+  });
+  const pressRate = options?.settings.press_only ?? 0;
+
+  const [dateNeeded, setDateNeeded] = useState(() => {
+    const speed = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('speed');
+    if (speed === 'hot_rush') return shopDate();
+    if (speed === 'rush') return new Date(Date.parse(shopDate()) + 86_400_000).toISOString().slice(0, 10);
+    return '';
   });
 
   // Debounce all items together. 200ms after any change, kick off N parallel
@@ -528,7 +513,7 @@ export default function InstantQuotePage() {
   // Pool quantities across every item so the tier discount matches what
   // /save will compute (5 tees + 6 caps together reach the 11+ tier).
   const pooledDiscountQty = debouncedItems.reduce(
-    (s, it) => s + totalQuantity(it.inputs.sizes), 0,
+    (s, it) => s + (it.kind === 'catalog' ? totalQuantity(it.inputs.sizes) : 0), 0,
   );
 
   const calcQueries = useQueries({
@@ -537,13 +522,13 @@ export default function InstantQuotePage() {
       const qty = totalQuantity(item.inputs.sizes);
       const productSsId = item.pickedProduct?.ss_id || null;
       return {
-        queryKey: ['instant-quote', 'calc-item', item.id, item.inputs, productSsId, pooledDiscountQty],
+        queryKey: ['instant-quote', 'calc-item', item.id, item.inputs, productSsId, pooledDiscountQty, dateNeeded],
         queryFn: async (): Promise<CalcResponse> => {
           const r = await fetch('/api/quote/calculate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              sizes: item.inputs.sizes.filter((s) => s.quantity > 0),
+              quantity: totalQuantity(item.inputs.sizes),
               color: item.inputs.color,
               garmentName: item.inputs.garmentName,
               qualityTier: item.inputs.qualityTier,
@@ -551,7 +536,10 @@ export default function InstantQuotePage() {
               numLocations,
               colorsPerLocation: item.inputs.colorsPerLocation,
               rush: item.inputs.rush,
-              rushDays: item.inputs.rush ? rushDaysEarly : 0,
+              rushDays: item.inputs.rushDays,
+              dateNeeded,
+              stitches: item.inputs.methodName === 'Embroidery' ? item.inputs.stitches : undefined,
+              locations: item.inputs.locations,
               productSsId,
               discountQuantity: pooledDiscountQty,
             }),
@@ -563,7 +551,7 @@ export default function InstantQuotePage() {
         // Only catalog-kind items get live pricing. Custom items are
         // priced manually by the admin after review, so we skip the fetch.
         enabled: item.kind === 'catalog' && numLocations > 0 && qty > 0,
-        placeholderData: (prev: CalcResponse | undefined) => prev,
+        retry: false,
       };
     }),
   });
@@ -571,8 +559,8 @@ export default function InstantQuotePage() {
   // Roll-ups across all items.
   const grandTotal = useMemo(
     () => calcQueries.reduce((sum, q) => sum + (q.data?.total || 0), 0)
-      + items.reduce((sum, it) => sum + pressTotal(it), 0),
-    [calcQueries, items],
+      + items.reduce((sum, it) => sum + pressTotal(it, pressRate), 0),
+    [calcQueries, items, pressRate],
   );
   const grandQuantity = useMemo(
     () => items.reduce((sum, it) => {
@@ -581,33 +569,20 @@ export default function InstantQuotePage() {
     }, 0),
     [items],
   );
-  const grandTurnaroundDays = useMemo(() => {
-    let m = 0;
-    for (const q of calcQueries) {
-      if (q.data?.turnaround_days && q.data.turnaround_days > m) m = q.data.turnaround_days;
-    }
-    return m || (options?.settings.standard_turnaround ?? 0);
-  }, [calcQueries, options]);
+  const grandTurnaroundDays = Math.max(0, ...calcQueries.map((q) => q.data?.turnaround_days ?? 0));
 
   // ─── Date needed → rush derivation ───
   // One date for the whole order. When it lands inside the standard
   // turnaround window, every item is priced with the rush surcharge —
   // the customer picks a date, never a "rush vs standard" jargon choice.
-  const [dateNeeded, setDateNeeded] = useState<string>('');
   const standardDays = options?.settings.standard_turnaround ?? 10;
-  const rushDays = options?.settings.rush_turnaround ?? 2;
-  const rushPct = Math.round((options?.settings.rush_surcharge_pct ?? 0.25) * 100);
+  const shopToday = shopDate();
   const daysUntilNeeded = useMemo(() => {
     if (!dateNeeded) return null;
-    const need = new Date(`${dateNeeded}T00:00:00`);
-    if (Number.isNaN(need.getTime())) return null;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    return Math.round((need.getTime() - today.getTime()) / 86_400_000);
-  }, [dateNeeded]);
-  const rushNeeded = daysUntilNeeded !== null && daysUntilNeeded < standardDays;
-  // Graduated rush: days earlier than standard; the server charges the
-  // per-day surcharge × this count.
+    return (Date.parse(dateNeeded) - Date.parse(shopToday)) / 86_400_000;
+  }, [dateNeeded, shopToday]);
+  const rushNeeded = daysUntilNeeded !== null && (daysUntilNeeded <= 1 ||
+    (items.some((item) => item.kind === 'catalog' && item.inputs.methodName === 'DTG') && daysUntilNeeded < standardDays));
   const rushDaysEarly = daysUntilNeeded !== null ? Math.max(0, standardDays - daysUntilNeeded) : 0;
   useEffect(() => {
     const days = rushNeeded ? rushDaysEarly : 0;
@@ -616,7 +591,7 @@ export default function InstantQuotePage() {
       : prev);
   }, [rushNeeded, rushDaysEarly]);
 
-  const anyCalcLoading = calcQueries.some((q) => q.isFetching);
+  const anyCalcLoading = items !== debouncedItems || calcQueries.some((q) => q.isFetching);
   // Surface the first calc failure (e.g. pricing service down, bad input
   // combo) in the price card instead of silently leaving the total at $0.
   const calcError = calcQueries.find((q) => q.isError)?.error as Error | undefined;
@@ -644,8 +619,10 @@ export default function InstantQuotePage() {
   });
   // Save via email works even when the only items are custom (no calculable
   // price yet). Lock-in requires a real total to charge a deposit against.
-  const canSave = items.length > 0 && allItemsValid && allCalcsReady;
-  const canLockIn = canSave && grandTotal > 0;
+  const canSave = !!options && items.length > 0 && allItemsValid && allCalcsReady
+    && !anyCalcLoading && (!dateNeeded || dateNeeded >= shopToday);
+  const needsReview = !!calcError || items.some((it) => it.kind === 'custom' && it.custom.service !== 'press-only');
+  const canLockIn = canSave && !needsReview && grandTotal > 0;
 
   function patchInputs(itemId: string, patch: Partial<Inputs>) {
     setItems((prev) => prev.map((it) => {
@@ -700,7 +677,7 @@ export default function InstantQuotePage() {
       const customSeeds: Record<string, string> = {
         other: '',
         byo: 'Bringing my own garments — printing only. Garment type + brand: ',
-        dtfpress: 'DTF pressing only ($3/each to press ready-to-press transfers). '
+        dtfpress: 'DTF pressing only (ready-to-press transfers). '
           + 'If you need transfers printed too, upload your art below — printing is quoted by print size after we assess it. Transfers: ',
       };
       if (key in customSeeds) {
@@ -722,6 +699,7 @@ export default function InstantQuotePage() {
         hoodie: 'Hoodie',
         sweatshirt: 'Sweatshirt',
         hat: 'Hat',
+        polo: 'Polo',
       };
       const g = garments[key] || 'T-shirt';
 
@@ -758,6 +736,7 @@ export default function InstantQuotePage() {
     const next = newItem({
       methodName: items[0]?.inputs.methodName || DEFAULT_INPUTS.methodName,
       rush: rushNeeded,
+      rushDays: rushDaysEarly,
     });
     setItems((prev) => [...prev, next]);
     setExpandedItemId(next.id);
@@ -833,6 +812,9 @@ export default function InstantQuotePage() {
             pick a product — price updates live
           </span>
         </h1>
+        <p className="mb-4 text-sm text-gray-600">
+          <Link to="/pricing" className="font-semibold text-orange-700 underline">See prices for transfers, gifts and more</Link>
+        </p>
         {/* ─── Items ─── */}
         <div className="space-y-6">
           {items.map((item, i) => (
@@ -901,7 +883,7 @@ export default function InstantQuotePage() {
               <input
                 type="date"
                 value={dateNeeded}
-                min={new Date().toISOString().slice(0, 10)}
+                min={shopToday}
                 onChange={(e) => setDateNeeded(e.target.value)}
                 className="bg-transparent text-sm font-semibold focus:outline-none"
                 style={{ fontSize: '16px' }}
@@ -914,17 +896,12 @@ export default function InstantQuotePage() {
               <span className="text-gray-500">Standard turnaround is {standardDays} days — no rush fee.</span>
             )}
             {dateNeeded && !rushNeeded && (
-              <span className="text-green-700">✓ Fits our standard {standardDays}-day turnaround — no rush fee.</span>
+              <span className="text-green-700">No rush fee. We’ll confirm the requested date.</span>
             )}
-            {dateNeeded && rushNeeded && daysUntilNeeded !== null && daysUntilNeeded >= rushDays && (
+            {dateNeeded && rushNeeded && (
               <span className="text-amber-700">
-                Needed in {daysUntilNeeded} day{daysUntilNeeded === 1 ? '' : 's'} — rush turnaround applies (+{rushPct}%).
-              </span>
-            )}
-            {dateNeeded && rushNeeded && daysUntilNeeded !== null && daysUntilNeeded < rushDays && (
-              <span className="text-amber-700">
-                That's a very tight window — rush pricing applies (+{rushPct}%), and we'll confirm
-                feasibility as soon as we see your quote.
+                {dateNeeded < shopToday ? 'Choose today or a future date.'
+                  : 'Rush pricing is included in the estimate. We’ll confirm availability before production.'}
               </span>
             )}
           </p>
@@ -941,6 +918,7 @@ export default function InstantQuotePage() {
             grandTotal={grandTotal}
             grandQuantity={grandQuantity}
             turnaroundDays={grandTurnaroundDays}
+            pressRate={pressRate}
             allValid={allItemsValid}
             calcError={calcError?.message || null}
           />
@@ -991,7 +969,7 @@ export default function InstantQuotePage() {
         </p>
       </main>
 
-      {saveOpen && canSave && (
+      {saveOpen && canSave && (saveOpen !== 'lock-in' || canLockIn) && (
         <SaveQuoteModal
           items={items}
           dateNeeded={dateNeeded}
@@ -1071,16 +1049,9 @@ function ItemCard({
   // When a catalog product is picked, restrict the size grid and color
   // chips to what that product actually comes in. Otherwise fall through
   // to the default shirt grid / palette.
-  const sizeList = useMemo(() => availableSizesFor(item.pickedProduct, inputs.garmentName), [item.pickedProduct, inputs.garmentName]);
   const colorList = useMemo(() => availableColorsFor(item.pickedProduct), [item.pickedProduct]);
 
-  const currentTier = useMemo(() => {
-    if (!options) return null;
-    return options.quantity_tiers.find(
-      (t) => liveTotalQty >= t.min_qty && (t.max_qty === null || liveTotalQty <= t.max_qty),
-    ) || null;
-  }, [options, liveTotalQty]);
-
+  const pressRate = options?.settings.press_only ?? 0;
   // Collapsed summary — shown for prior products once a newer one is being
   // edited, so the form is short and scannable while only the active card
   // is in full edit mode.
@@ -1095,7 +1066,7 @@ function ItemCard({
       const cq = parseInt(item.custom.quantity, 10) || 0;
       productLabel = item.custom.description.trim() || 'Custom item';
       detail = item.custom.service === 'press-only'
-        ? `${cq} pcs · DTF pressing · $${pressTotal(item).toFixed(2)}`
+        ? `${cq} pcs · DTF pressing · $${pressTotal(item, pressRate).toFixed(2)}`
         : `${cq} pcs · custom · priced after review`;
     } else {
       productLabel = item.pickedProduct ? item.pickedProduct.name : inputs.garmentName;
@@ -1202,10 +1173,11 @@ function ItemCard({
               { key: 'tshirt',     icon: '👕', label: 'T-shirt',        sub: 'Softstyle, Comfort Colors, Next Level' },
               { key: 'hoodie',     icon: '🧥', label: 'Hoodie',         sub: 'Pullover + zip options' },
               { key: 'sweatshirt', icon: '👚', label: 'Sweatshirt',     sub: 'Crewneck fleece' },
+              { key: 'polo',       icon: '👔', label: 'Polo',           sub: 'Business shirts and uniforms' },
               { key: 'hat',        icon: '🧢', label: 'Hat',            sub: 'Caps, beanies, snapbacks' },
               { key: 'other',      icon: '✨', label: 'Something else', sub: 'Bags, koozies, patches — describe it' },
               { key: 'byo',        icon: '📦', label: 'I have my own shirts', sub: 'You supply the garments — we print them' },
-              { key: 'dtfpress',   icon: '🔥', label: 'DTF pressing only',    sub: 'Pressing $3 each · transfer printing quoted by size' },
+              { key: 'dtfpress',   icon: '🔥', label: 'DTF pressing only',    sub: 'Ready-to-press transfers' },
             ].map((card) => (
               <button
                 key={card.key}
@@ -1258,10 +1230,10 @@ function ItemCard({
               className="w-32 text-center rounded-lg border border-gray-300 px-2 py-3 text-base focus:outline-none focus:ring-2 focus:ring-orange-500"
               style={{ fontSize: '16px' }}
             />
-            {item.custom.service === 'press-only' && (parseInt(item.custom.quantity, 10) || 0) > 0 && (
+            {pressRate > 0 && item.custom.service === 'press-only' && (parseInt(item.custom.quantity, 10) || 0) > 0 && (
               <p className="mt-2 text-sm text-gray-700">
-                Pressing: {parseInt(item.custom.quantity, 10)} × ${PRESS_ONLY_RATE.toFixed(2)} ={' '}
-                <strong className="text-gray-900">${pressTotal(item).toFixed(2)}</strong>
+                Pressing: {parseInt(item.custom.quantity, 10)} × ${pressRate.toFixed(2)} ={' '}
+                <strong className="text-gray-900">${pressTotal(item, pressRate).toFixed(2)}</strong>
                 <span className="block text-xs text-gray-500">
                   Transfer printing (if you need it) is quoted after we review your art.
                 </span>
@@ -1310,12 +1282,12 @@ function ItemCard({
             />
           </Section>
           <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-900">
-            {item.custom.service === 'press-only' ? (
+            {item.custom.service === 'press-only' && pressRate > 0 ? (
               <>
-                Pressing is priced live at ${PRESS_ONLY_RATE.toFixed(2)}/each. If you also need transfers printed,
+                Pressing is priced live at ${pressRate.toFixed(2)}/each. If you also need transfers printed,
                 that part is quoted after we review your art. Need the transfers printed?{' '}
                 <Link to="/dtf" className="font-semibold underline hover:text-amber-950">
-                  Order a gang sheet from {DTF_GANG_SHEET.fromPriceLabel} →
+                  Check live gang sheet pricing →
                 </Link>
               </>
             ) : (
@@ -1399,6 +1371,45 @@ function ItemCard({
           </div>
         )}
 
+        <Section icon={<Palette className="h-5 w-5" />} title="Decoration method">
+          <select aria-label="Decoration method"
+            className="w-full rounded-lg border border-gray-300 bg-white p-3 text-base"
+            value={inputs.methodName}
+            onChange={(e) => onPatchInputs({
+              methodName: e.target.value, colorsPerLocation: 1,
+              ...(e.target.value === 'Sublimation' && !item.pickedProduct && !item.mockupUrl && !item.mockupUrlBack
+                ? { color: 'White' } : {}),
+            })}>
+            {options?.print_methods.map((m) => <option key={m.id} value={m.name}>{m.name}</option>)}
+          </select>
+          {inputs.methodName === 'Screen Print' && (
+            <label className="mt-3 block text-sm">
+              Ink colors per location, including any underbase
+              <select className="ml-2 rounded-lg border border-gray-300 bg-white p-2" value={inputs.colorsPerLocation}
+                onChange={(e) => onPatchInputs({ colorsPerLocation: Number(e.target.value) })}>
+                {[1, 2, 3, 4, 5, 6].map((n) => <option key={n}>{n}</option>)}
+              </select>
+              <span className="mt-1 block text-xs text-gray-600">Instant pricing starts at 24. For smaller orders, choose DTF or request a review.</span>
+            </label>
+          )}
+          {inputs.methodName === 'Embroidery' && (
+            <label className="mt-3 block text-sm">
+              Stitches per logo
+              <input type="number" inputMode="numeric" min={1} max={500000}
+                placeholder={String(options?.settings.included_stitches ?? '')}
+                value={inputs.stitches ?? ''}
+                onChange={(e) => onPatchInputs({ stitches: e.target.value ? Number(e.target.value) : undefined })}
+                className="ml-2 w-28 rounded-lg border border-gray-300 p-2" />
+              <span className="mt-1 block text-xs text-gray-600">
+                New logo estimate. Leave blank to use the standard stitch count. For an existing file, use the{' '}
+                <Link to="/embroidery" className="text-orange-700 underline">embroidery form</Link>.
+              </span>
+            </label>
+          )}
+          {inputs.methodName === 'Vinyl' && <p className="mt-2 text-xs text-gray-600">Simple one-color vinyl up to 12 inches, garment included.</p>}
+          {inputs.methodName === 'Sublimation' && <p className="mt-2 text-xs text-gray-600">One print on a white or light 100% polyester T-shirt. Other items require review.</p>}
+        </Section>
+
         {/* Quantity — one total. Size breakdown is collected after the
             quote is accepted, so the customer isn't blocked on it here. */}
         <Section icon={<span className="text-xl">#</span>} title={`How many ${noun}s?`}>
@@ -1409,17 +1420,17 @@ function ItemCard({
             value={liveTotalQty || ''}
             onChange={(e) => {
               const qty = Math.max(0, parseInt(e.target.value) || 0);
-              onPatchInputs({ sizes: [{ size: sizeList[0] || 'S', quantity: qty }] });
+              onPatchInputs({ sizes: [{ size: '', quantity: qty }] });
             }}
             placeholder="e.g. 24"
             className="w-32 text-center rounded-lg border border-gray-300 px-2 py-3 text-base focus:outline-none focus:ring-2 focus:ring-orange-500"
             style={{ fontSize: '16px' }}
           />
           <p className="mt-2 text-xs text-gray-500">
-            We'll collect your size breakdown when you approve the quote.
-            {currentTier && currentTier.discount_pct > 0 && (
+            Estimate uses standard sizes. We’ll confirm your size breakdown and any extended-size charges before production.
+            {calc && calc.breakdown.discount_pct > 0 && (
               <span className="ml-2 text-green-700 font-medium">
-                {Math.round(currentTier.discount_pct * 100)}% volume discount applied
+                {Math.round(calc.breakdown.discount_pct * 100)}% volume discount applied
               </span>
             )}
           </p>
@@ -1619,7 +1630,7 @@ function SaveQuoteModal({
               description: item.custom.description.trim(),
               quantity: Math.max(1, parseInt(item.custom.quantity, 10) || 1),
               notes: item.custom.notes.trim() || null,
-              // Server prices 'press-only' at its own PRESS_ONLY_RATE —
+              // Server prices 'press-only' using the current price book —
               // the flag is a service selector, never a client-set price.
               ...(item.custom.service ? { service: item.custom.service } : {}),
             },
@@ -1632,7 +1643,7 @@ function SaveQuoteModal({
           design_url: designUrls[0] || null,
           extra_design_urls: designUrls.slice(1),
           inputs: {
-            sizes: item.inputs.sizes.filter((s) => s.quantity > 0),
+            quantity: totalQuantity(item.inputs.sizes),
             color: item.inputs.color,
             garmentName: item.inputs.garmentName,
             qualityTier: item.inputs.qualityTier,
@@ -1640,6 +1651,9 @@ function SaveQuoteModal({
             numLocations,
             colorsPerLocation: item.inputs.colorsPerLocation,
             rush: item.inputs.rush,
+            rushDays: item.inputs.rushDays,
+            dateNeeded,
+            stitches: item.inputs.methodName === 'Embroidery' ? item.inputs.stitches : undefined,
             // Non-API fields, included so the email can show 'Front + Sleeve' etc.
             locations: item.inputs.locations,
             // Server uses productSsId to re-look up the price (custom_price
@@ -1659,7 +1673,7 @@ function SaveQuoteModal({
         };
       });
 
-      // The quick form collects total quantity per size, not a confirmed
+      // The quick form collects total quantity per garment, not a confirmed
       // size breakdown — flag that for the shop so it isn't mistaken for a
       // customer-confirmed size split.
       const sizeNote = items.some((it) => it.kind === 'catalog')
@@ -1678,6 +1692,7 @@ function SaveQuoteModal({
           customer_phone: phone,
           notes: [dateNote, sizeNote, notes.trim()].filter(Boolean).join('\n') || null,
           items: payloadItems,
+          expected_total: isLockIn ? grandTotal : undefined,
         }),
       });
       const saveBody = await saveRes.json();
@@ -1917,7 +1932,7 @@ function ProductPickerModal({ onPick, onClose }: { onPick: (p: CatalogProduct) =
 }
 
 function PriceCard({
-  items, calcs, itemValidity, loading, grandTotal, grandQuantity, turnaroundDays, allValid, calcError,
+  items, calcs, itemValidity, loading, grandTotal, grandQuantity, turnaroundDays, allValid, calcError, pressRate,
 }: {
   items: ItemDraft[];
   calcs: Array<CalcResponse | null>;
@@ -1926,10 +1941,12 @@ function PriceCard({
   grandTotal: number;
   grandQuantity: number;
   turnaroundDays: number;
+  pressRate: number;
   allValid: boolean;
   calcError: string | null;
 }) {
   const hasAnyInputs = grandQuantity > 0 && itemValidity.some(Boolean);
+  const review = !!calcError || items.some(it => it.kind === 'custom' && it.custom.service !== 'press-only');
   const perShirtAvg = grandQuantity > 0 ? grandTotal / grandQuantity : 0;
   // Use the (single) item's noun when there's only one — keeps "per hat"
   // when quoting a hat. Custom items and mixed quotes fall back to "piece".
@@ -1965,21 +1982,21 @@ function PriceCard({
             {items.length === 1 ? `Per ${singleNoun}` : `Avg per ${singleNoun} · ${items.length} products`}
           </div>
           <div className="font-display text-xl sm:text-3xl md:text-4xl font-bold text-gray-900">
-            ${perShirtAvg.toFixed(2)}
+            {review ? 'After review' : `$${perShirtAvg.toFixed(2)}`}
             {loading && <Loader2 className="inline ml-2 h-4 w-4 animate-spin text-orange-400" />}
           </div>
         </div>
         <div className="text-right">
-          <div className="text-[10px] sm:text-xs uppercase tracking-wider text-orange-700/70">Grand total</div>
+          <div className="text-[10px] sm:text-xs uppercase tracking-wider text-orange-700/70">{review ? 'Priced items' : 'Grand total'}</div>
           <div className="font-display text-lg sm:text-2xl md:text-3xl font-bold text-gray-900">
-            ${grandTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            {review && !grandTotal ? 'TBD' : `$${grandTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
           </div>
         </div>
       </div>
 
       <div className="mt-2 sm:mt-3 flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs sm:text-sm">
         <span className="rounded-full bg-white px-2.5 py-0.5 sm:px-3 sm:py-1 text-gray-700 border border-orange-200">
-          {turnaroundDays}-day turnaround
+          {turnaroundDays > 0 ? `${turnaroundDays}-day estimate` : 'Timing subject to confirmation'}
         </span>
         <span className="rounded-full bg-white px-2.5 py-0.5 sm:px-3 sm:py-1 text-gray-700 border border-orange-200">
           {grandQuantity} pieces
@@ -1990,7 +2007,7 @@ function PriceCard({
             its own, so it surfaces here instead. */}
         {items.length === 1 && items[0] && items[0].kind === 'catalog' && (
           <span className="rounded-full bg-white px-2.5 py-0.5 sm:px-3 sm:py-1 text-gray-700 border border-orange-200">
-            {items[0].inputs.methodName} printing
+            {items[0].inputs.methodName}
           </span>
         )}
         {!allValid && (
@@ -2021,7 +2038,7 @@ function PriceCard({
                 const label = `${i + 1}. ${it.custom.description.trim() || 'Custom item'}`;
                 if (it.custom.service === 'press-only') {
                   return (
-                    <Row key={it.id} label={label} sub={`${cq} pcs · DTF pressing · $${PRESS_ONLY_RATE.toFixed(2)}/ea`} value={pressTotal(it)} />
+                    <Row key={it.id} label={label} sub={`${cq} pcs · DTF pressing · $${pressRate.toFixed(2)}/ea`} value={pressTotal(it, pressRate)} />
                   );
                 }
                 const sub = `${cq} pcs · custom · priced after review`;
@@ -2038,7 +2055,7 @@ function PriceCard({
               const label = `${i + 1}. ${it.pickedProduct?.name || it.inputs.garmentName}`;
               const sub = `${qty} pcs · ${it.inputs.color} · ${it.inputs.methodName}`;
               return (
-                <Row key={it.id} label={label} sub={sub} value={calc?.total || 0} />
+                <Row key={it.id} label={label} sub={sub} value={calc?.total || 0} pending={!calc} />
               );
             })}
             <Row label="Grand total" value={grandTotal} bold />
@@ -2063,14 +2080,9 @@ function SingleItemBreakdown({ calc, quantity }: { calc: CalcResponse; quantity:
       </summary>
       <dl className="mt-3 space-y-1 text-sm">
         <Row
-          label="Garment"
-          sub={`$${calc.breakdown.garment_cost_per_piece.toFixed(2)} × ${quantity}`}
-          value={calc.breakdown.garment_cost_per_piece * quantity}
-        />
-        <Row
-          label="Print"
-          sub={`$${calc.breakdown.print_cost_per_piece.toFixed(2)} × ${calc.breakdown.num_locations} location${calc.breakdown.num_locations === 1 ? '' : 's'} × ${quantity}`}
-          value={calc.breakdown.print_cost_per_piece * calc.breakdown.num_locations * quantity}
+          label="Garments and decoration"
+          sub={`${quantity} pieces · ${calc.breakdown.num_locations} location${calc.breakdown.num_locations === 1 ? '' : 's'}`}
+          value={calc.breakdown.base}
         />
         {calc.breakdown.setup > 0 && <Row label="Setup" value={calc.breakdown.setup} />}
         {calc.breakdown.quantity_discount > 0 && (
@@ -2082,7 +2094,7 @@ function SingleItemBreakdown({ calc, quantity }: { calc: CalcResponse; quantity:
             value={calc.breakdown.rush_surcharge}
           />
         )}
-        <Row label={`Subtotal × ${calc.breakdown.markup_multiplier} markup`} value={calc.total} bold />
+        <Row label="Total" value={calc.total} bold />
       </dl>
     </details>
   );

@@ -1,6 +1,9 @@
 import express, { Router } from 'express';
 import crypto from 'crypto';
 import pool from '../db.js';
+import { SPEEDS } from '../lib/shopPricing.js';
+import { estimateSheet, readSheetSettings } from '../lib/dtfStorePricing.js';
+import { loadPricing } from '../services/shopPricing.js';
 import { tokenMatches } from '../lib/acceptToken.js';
 import { resolveOrderMoney } from '../lib/orderMoney.js';
 import { loadOrderMoney } from '../lib/orderMoneyDb.js';
@@ -2116,13 +2119,12 @@ router.post('/admin/calculate-price', authenticate, adminOnly, async (req, res, 
       tax_rate = 0,
     } = req.body;
 
-    const qty = Math.max(1, parseInt(quantity, 10) || 0);
-    const gw = Math.max(0.5, parseFloat(graphic_width_in) || 0);
-    const gh = Math.max(0.5, parseFloat(graphic_height_in) || 0);
-
-    if (!product_id) return res.status(400).json({ error: 'product_id is required' });
-    if (!qty) return res.status(400).json({ error: 'quantity must be >= 1' });
-    if (!gw || !gh) return res.status(400).json({ error: 'graphic_width_in and graphic_height_in are required' });
+    const qty = Number(quantity), gw = Number(graphic_width_in), gh = Number(graphic_height_in);
+    const speed = pricing_tier === 'hotRush' ? 'hot_rush' : pricing_tier;
+    if (!product_id) return res.status(400).json({ error: 'A linked product is required.' });
+    if (!Number.isSafeInteger(qty) || qty < 1 || qty > 1000000) return res.status(400).json({ error: 'Enter a positive whole quantity.' });
+    if (![gw, gh].every(v => Number.isFinite(v) && v >= 0.5)) return res.status(400).json({ error: 'Enter both graphic dimensions, at least 0.5 inches.' });
+    if (!SPEEDS.includes(speed)) return res.status(400).json({ error: 'Choose an available turnaround.' });
 
     // Product base cost
     const productResult = await pool.query('SELECT id, name, base_price, price_breaks FROM products WHERE id = $1', [product_id]);
@@ -2142,37 +2144,19 @@ router.post('/admin/calculate-price', authenticate, adminOnly, async (req, res, 
     }
     const productSubtotal = +(unitPrice * qty).toFixed(2);
 
-    // Gang-sheet cost: how many copies of the graphic (+ spacing) fit per foot
-    // of a 22" sheet, then feet needed = ceil(qty / perFoot).
-    // Mirrors logic in client/src/lib/gangsheet/binPacking.ts.
-    const SHEET_WIDTH_IN = 22;
-    const SPACING_IN = 0.1;
-    const EDGE_PADDING_IN = 0.25;
-    const INCHES_PER_FOOT = 12;
-
-    const usableWidthIn = SHEET_WIDTH_IN - 2 * EDGE_PADDING_IN;
-    const across = Math.max(1, Math.floor((usableWidthIn + SPACING_IN) / (gw + SPACING_IN)));
-    const rowsPerFoot = Math.max(1, Math.floor((INCHES_PER_FOOT + SPACING_IN) / (gh + SPACING_IN)));
-    const perFoot = across * rowsPerFoot;
-    const feetNeeded = Math.max(1, Math.ceil(qty / perFoot));
-
-    const PRICING = {
-      standard: 6.0,
-      rush: 8.0,
-      hotRush: 12.0,
-    };
-    const rate = PRICING[pricing_tier] ?? PRICING.standard;
-    const gangSheetCost = +(feetNeeded * rate).toFixed(2);
-    const isRush = pricing_tier !== 'standard';
+    const [pricing, settings] = await Promise.all([loadPricing(), readSheetSettings(pool)]);
+    const sheet = estimateSheet(pricing, settings, qty, gw, gh, speed);
+    if (sheet.error) return res.status(409).json({ error: sheet.error });
+    const pressing = Math.round(pricing.rules.pressOnly * 100) * qty / 100;
 
     const setupFee = +(Math.max(0, parseFloat(setup_fee) || 0)).toFixed(2);
     const designFee = +(Math.max(0, parseFloat(design_fee) || 0)).toFixed(2);
     const shippingCost = +(Math.max(0, parseFloat(shipping) || 0)).toFixed(2);
     const taxRate = Math.max(0, parseFloat(tax_rate) || 0);
 
-    // Taxable = product + gang-sheet + setup + design.
-    // Shipping is NOT taxed (standard practice in most states).
-    const taxable = +(productSubtotal + gangSheetCost + setupFee + designFee).toFixed(2);
+    // Legacy callers can request a fee preview. The admin quote form
+    // handles its own artwork, shipping, discounts and tax at send time.
+    const taxable = +(productSubtotal + sheet.subtotal + pressing + setupFee + designFee).toFixed(2);
     const tax = +(taxable * (taxRate / 100)).toFixed(2);
 
     const total = +(taxable + shippingCost + tax).toFixed(2);
@@ -2185,18 +2169,8 @@ router.post('/admin/calculate-price', authenticate, adminOnly, async (req, res, 
           quantity: qty,
           subtotal: productSubtotal,
         },
-        gang_sheet: {
-          graphic_width_in: gw,
-          graphic_height_in: gh,
-          copies_across: across,
-          rows_per_foot: rowsPerFoot,
-          copies_per_foot: perFoot,
-          feet_needed: feetNeeded,
-          pricing_tier,
-          is_rush: isRush,
-          rate_per_foot: rate,
-          subtotal: gangSheetCost,
-        },
+        gang_sheet: sheet,
+        pressing,
         setup_fee: setupFee,
         design_fee: designFee,
         shipping: shippingCost,

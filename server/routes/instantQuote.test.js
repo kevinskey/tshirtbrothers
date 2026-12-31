@@ -7,7 +7,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeQuote } from './instantQuote.js';
+import router, { computeQuote, canonicalInputs, publicQuote, loadPricingTables, invalidatePricingCache } from './instantQuote.js';
+import { DEFAULT_PRICING } from '../lib/shopPricingDefaults.js';
+import pool from '../db.js';
 
 const FIXTURE = {
   garments: [
@@ -260,4 +262,143 @@ test('boundary: quantity exactly at tier edge', () => {
   // qty 11 falls into tier 11-25 (5% off), not tier 1-10 (0% off)
   const r = computeQuote({ ...baseInputs, quantity: 11, methodName: 'DTF' }, FIXTURE);
   assert.equal(r.breakdown.discount_pct, 0.05);
+});
+
+const live = {
+  ...FIXTURE, shopPricing: DEFAULT_PRICING,
+  garments: [...FIXTURE.garments, { name: 'Polo', quality_tier: 'Standard', base_cost: '9.00' }],
+};
+const tee = { ...baseInputs, methodName: 'DTF', quantity: 24, color: 'White' };
+
+test('price book is retail, excludes legacy discounts and takes precedence over pooled quantity', () => {
+  const r = computeQuote({ ...tee, discountQuantity: 300 }, live);
+  assert.equal(r.total, 312);
+  assert.equal(r.per_shirt, 13);
+  assert.equal(r.breakdown.quantity_discount, 0);
+  assert.equal(computeQuote({ ...tee, numLocations: 2 }, live).total, 408);
+  assert.equal(computeQuote({ ...tee, quantity: 1 }, live).total, 25);
+  assert.ok(computeQuote({ ...tee, qualityTier: 'Premium' }, live).total > r.total);
+  assert.ok(computeQuote({ ...tee, sizes: [{ size: '2XL', quantity: 24 }] }, live).total > r.total);
+});
+
+test('shop rush is flat for tomorrow or today, with no per-day escalation', () => {
+  assert.equal(computeQuote({ ...tee, rushDays: 8 }, live).total, 312);
+  assert.equal(computeQuote({ ...tee, rushDays: 9 }, live).total, 374.4);
+  assert.equal(computeQuote({ ...tee, rushDays: 10 }, live).total, 405.6);
+  assert.equal(computeQuote({ ...tee, rush: true }, live).total, 374.4);
+});
+
+test('admin speed changes replace the saved deadline settings with live rush pricing', async () => {
+  for (const [speed, expected] of [['standard', 312], ['rush', 374.4], ['hot_rush', 405.6]]) {
+    const inputs = await canonicalInputs({ ...tee, rush: true, rushDays: 10, speed }, undefined, 10);
+    assert.equal(computeQuote(inputs, live).total, expected);
+  }
+});
+
+test('shop screen printing, embroidery, vinyl and sublimation use the central book', () => {
+  const screen = { ...tee, methodName: 'Screen Print' };
+  assert.equal(computeQuote(screen, live).breakdown.setup, 0);
+  assert.equal(computeQuote({ ...screen, colorsPerLocation: 2 }, live).breakdown.setup, 25);
+  const polo = { ...tee, methodName: 'Embroidery', garmentName: 'Polo' };
+  assert.equal(computeQuote(polo, live).total, 673); // 24 × $27 plus one file
+  assert.equal(computeQuote({ ...polo, stitches: 8001 }, live).total, 709);
+  assert.equal(computeQuote({ ...tee, methodName: 'Sublimation' }, live).total, 480);
+  const vinyl = computeQuote({ ...tee, methodName: 'Vinyl' }, live);
+  assert.ok(vinyl.total > 24 * 7.5); // 12-inch vinyl plus the blank
+});
+
+test('out-of-range or incompatible work goes to review, never to a fallback retail quote', () => {
+  for (const changes of [
+    { quantity: 250 }, { quantity: 23, methodName: 'Screen Print' },
+    { methodName: 'Sublimation', color: 'Black' },
+    { methodName: 'Sublimation', garmentName: 'Polo' },
+    { methodName: 'Sublimation', pickedProduct: { your_price: 10 } },
+    { methodName: 'Vinyl', garmentName: 'Polo' },
+  ]) assert.throws(() => computeQuote({ ...tee, ...changes }, live), { code: 'MANUAL_QUOTE' });
+  assert.throws(() => computeQuote({ ...tee, sizes: [{ size: 'L', quantity: 1.5 }] }, live), /integer/);
+});
+
+test('DTG keeps its original pricing and public breakdown exposes retail values only', () => {
+  const input = { ...tee, methodName: 'DTG', rush: true };
+  const calc = computeQuote(input, live);
+  assert.deepEqual(calc, computeQuote(input, FIXTURE));
+  for (const result of [calc, computeQuote(tee, live)]) {
+    const visible = publicQuote(result);
+    const b = visible.breakdown;
+    assert.equal(b.base + b.setup + b.rush_surcharge - b.quantity_discount, visible.total);
+    assert.doesNotMatch(JSON.stringify(visible), /cost|markup|margin|floor|labor|supplier/i);
+  }
+});
+
+test('server resolves picked SKU, locations and wholesale, ignoring posted price and cost fields', async t => {
+  t.mock.method(pool, 'query', async (_query, args) => {
+    assert.deepEqual(args, ['abc']);
+    return { rows: [{ ss_id: 'abc', name: 'Premium blank', base_price: '16.75', custom_price: '6.00' }] };
+  });
+  const resolved = await canonicalInputs({
+    ...tee, pickedProduct: { ss_id: 'abc', your_price: 0.01 },
+    locations: { front: true, back: true }, garmentCost: 0.01, blankRetail: 0.01,
+  });
+  assert.equal(resolved.pickedProduct.your_price, 6);
+  assert.equal(resolved.numLocations, 2);
+  const charged = computeQuote(resolved, live);
+  assert.ok(charged.total > 24 * 16.75, 'catalog cost is protected despite a low retail override');
+  assert.ok(charged.total > computeQuote({ ...resolved, pickedProduct: { your_price: 6 } }, live).total);
+  assert.doesNotMatch(JSON.stringify(resolved.pickedProduct), /16\.75|base_price|cost/);
+  assert.equal((await canonicalInputs({ ...tee, pickedProduct: { your_price: 0.01 } })).pickedProduct, undefined);
+});
+
+test('reloading quote tables sees price book edits even with a warm legacy cache', async t => {
+  t.after(invalidatePricingCache);
+  invalidatePricingCache();
+  let calls = 0;
+  t.mock.method(pool, 'query', async sql => {
+    if (sql.includes('shop_pricing_versions')) {
+      const config = structuredClone(DEFAULT_PRICING);
+      config.services.dtf.rates[3] += calls++;
+      return { rows: [{version: calls, config}] };
+    }
+    if (sql.includes('instant_quote_garments')) return {rows: FIXTURE.garments};
+    if (sql.includes('instant_quote_settings')) return {rows: [FIXTURE.settings]};
+    if (sql.includes('instant_quote_print_methods')) return {rows: FIXTURE.printMethods};
+    if (sql.includes('instant_quote_quantity_tiers')) return {rows: FIXTURE.quantityTiers};
+    assert.fail('Unexpected DB call');
+  });
+  assert.equal(computeQuote(tee, await loadPricingTables()).total, 312);
+  assert.equal(computeQuote(tee, await loadPricingTables()).total, 336);
+});
+
+test('public preview/options keep costs private and save rejects a stale deposit without writing', async t => {
+  invalidatePricingCache();
+  t.after(invalidatePricingCache);
+  t.mock.method(pool, 'query', async sql => {
+    if (sql.includes('shop_pricing_versions')) return {rows: []};
+    if (sql.includes('instant_quote_garments')) return {rows: FIXTURE.garments};
+    if (sql.includes('instant_quote_settings')) return {rows: [FIXTURE.settings]};
+    if (sql.includes('instant_quote_print_methods')) return {rows: FIXTURE.printMethods};
+    if (sql.includes('instant_quote_quantity_tiers')) return {rows: FIXTURE.quantityTiers};
+    assert.fail('Unexpected DB query');
+  });
+  t.mock.method(pool, 'connect', async () => ({release() {}, query() { assert.fail('Should not have started a write'); }}));
+  async function invoke(path, body) {
+    const handler = router.stack.find(entry => entry.route?.path === path).route.stack[0].handle;
+    const response = { statusCode: 200, status(code) {this.statusCode = code; return this;}, json(value) {this.body = value;} };
+    await handler({body}, response, (err) => {throw err;});
+    return response;
+  }
+  const options = await invoke('/options');
+  const preview = await invoke('/calculate', { ...tee, pickedProduct: { your_price: 0.01 } });
+  assert.equal(preview.body.total, 312);
+  assert.equal(options.body.settings.press_only, DEFAULT_PRICING.rules.pressOnly);
+  assert.equal(options.body.settings.rush_surcharge_pct, 0.2);
+  assert.equal(options.body.settings.same_day_rush_pct, 0.3);
+  assert.doesNotMatch(JSON.stringify([options.body, preview.body]), /cost|markup|labor|margin|supplier|shopPricing/i);
+  assert.equal((await invoke('/calculate', { ...tee, quantity: 250 })).statusCode, 422);
+  const contact = { customer_email: 'buyer@example.test', customer_name: 'Test', customer_phone: '4045550100' };
+  const stale = await invoke('/save', { ...contact, expected_total: 1, items: [{ inputs: tee }] });
+  assert.equal(stale.statusCode, 409);
+  const review = await invoke('/save', { ...contact, expected_total: 312, items: [
+    { inputs: tee }, { inputs: { ...tee, quantity: 250 } },
+  ] });
+  assert.equal(review.statusCode, 409);
 });

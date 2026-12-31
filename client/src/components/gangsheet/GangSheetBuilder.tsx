@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 import SendToVendorDialog, { type VendorSendPayload } from './SendToVendorDialog';
 import { logActivityOnce } from '@/lib/activity';
+import { BUSINESS } from '@/data/businessFacts';
+import { dtfWidths, sheetCents, sheetLabel, useDtfConfig } from '@/lib/dtfStorePricing';
 import {
   PX_PER_FOOT, DISPLAY_SCALE, MAX_SHEET_LENGTH_FT, MIN_SHEET_LENGTH_FT,
   EDGE_PADDING_PX, EDGE_PADDING_IN, PRICING, GRID_COLOR_MINOR, GRID_LABEL_COLOR,
@@ -276,9 +278,9 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
   const [mySheetsLoading, setMySheetsLoading] = useState(false);
 
   // Live min_ft/max_ft from the store's admin-editable settings, captured
-  // alongside liveRates below. Falls back to the static constants until the
+  // with the live pricing. Falls back to the static constants until the
   // fetch resolves (or if it never does) — same fallback idiom as
-  // effectiveRates just below.
+  // live pricing below.
   const [configLimits, setConfigLimits] = useState<{ minFt: number; maxFt: number }>({
     minFt: MIN_SHEET_LENGTH_FT,
     maxFt: MAX_SHEET_LENGTH_FT,
@@ -305,112 +307,30 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
   const [sheetWidthIn, setSheetWidthIn] = useState<SheetWidthIn>(DEFAULT_SHEET_WIDTH_IN);
   const sheetWidthPx = widthToPx(sheetWidthIn);
 
-  // Live $/ft rates from the store's admin-editable settings — the PRICING
-  // constants below are stale display copy (e.g. $6/$8/$12) that don't match
-  // what /dtf actually charges (server-side rates.standard/rush/hot_rush,
-  // in cents). null until the fetch resolves; effectiveRates (below) falls
-  // back to PRICING only if the fetch never succeeds. Fetched in BOTH
-  // modes — admin should see the true price too, since total_cost persists
-  // into gang_sheets and surfaces in AdminPage's sheet list.
-  //
-  // Keyed by width now: each roll is a separate vendor SKU with its own
-  // ladder, so a 34" sheet priced off the 22" rates would undercharge by
-  // about 50%.
-  const [liveRatesByWidth, setLiveRatesByWidth] =
-    useState<Record<number, Record<PricingTier, number>> | null>(null);
-  // Widths the store is actually selling right now. 12" and 34" can be switched
-  // off in /admin, and the selector must not offer what checkout rejects.
-  const [offeredWidths, setOfferedWidths] = useState<readonly number[]>(SHEET_WIDTH_OPTIONS_IN);
-  // Set when the shop is closed from /admin. Layout and saving still work;
-  // only the checkout handoff is held, since /dtf would refuse it anyway.
-  const [closedLabel, setClosedLabel] = useState<string | null>(null);
-  // The mount fetch below sets this once. A closure can end while the tab
-  // stays open (the reopen date arrives, or admin reopens), so look again
-  // whenever the customer comes back to the tab, and clear it when open.
+  // The same live totals drive the builder, storefront and Stripe checkout.
+  const { data: pricing, isError: priceError, refetch: refreshPricing } = useDtfConfig();
+  const widths = dtfWidths(pricing);
+  const offeredWidths = pricing ? widths.map(w => w.in) : SHEET_WIDTH_OPTIONS_IN;
+  const currentRoll = widths.find(w => w.in === sheetWidthIn);
+  const closure = pricing?.closure;
+  const closedLabel = closure?.closed
+    ? (closure.reopens_label ? `Closed — reopens ${closure.reopens_label}` : 'Closed right now')
+    : null;
   useEffect(() => {
-    const recheck = () => {
-      if (document.visibilityState !== 'visible') return;
-      fetch('/api/gangsheet-store/config')
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data: { closure?: { closed?: unknown; reopens_label?: unknown } } | null) => {
-          if (!data) return;
-          if (data.closure?.closed === true) {
-            setClosedLabel(typeof data.closure.reopens_label === 'string'
-              ? `Closed — reopens ${data.closure.reopens_label}`
-              : 'Closed right now');
-          } else {
-            setClosedLabel(null);
-          }
-        })
-        .catch(() => { /* keep whatever we last knew */ });
-    };
+    if (!pricing) return;
+    setConfigLimits({ minFt: pricing.min_ft, maxFt: pricing.max_ft });
+    setSheetWidthIn(w => dtfWidths(pricing).some(roll => roll.in === w) ? w : DEFAULT_SHEET_WIDTH_IN);
+  }, [pricing]);
+  useEffect(() => {
+    // Recheck closures even if the tab returns before the query goes stale.
+    const recheck = () => { if (document.visibilityState === 'visible') void refreshPricing(); };
     window.addEventListener('focus', recheck);
     document.addEventListener('visibilitychange', recheck);
     return () => {
       window.removeEventListener('focus', recheck);
       document.removeEventListener('visibilitychange', recheck);
     };
-  }, []);
-  useEffect(() => {
-    type RateShape = { standard?: unknown; rush?: unknown; hot_rush?: unknown };
-    const toTiers = (r: RateShape): Record<PricingTier, number> | null => (
-      !r || typeof r.standard !== 'number' || typeof r.rush !== 'number' || typeof r.hot_rush !== 'number'
-        ? null
-        // Server cents -> display dollars; hot_rush (server) -> hotRush
-        // (PricingTier) is the only key that doesn't map 1:1.
-        : { standard: r.standard / 100, rush: r.rush / 100, hotRush: r.hot_rush / 100 }
-    );
-    fetch('/api/gangsheet-store/config')
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`config ${r.status}`))))
-      .then((data: {
-        rates?: RateShape; min_ft?: unknown; max_ft?: unknown;
-        widths?: Array<{ in?: unknown; rates?: RateShape }>;
-        closure?: { closed?: unknown; reopens_label?: unknown };
-      }) => {
-        if (data.closure?.closed === true) {
-          setClosedLabel(typeof data.closure.reopens_label === 'string'
-            ? `Closed — reopens ${data.closure.reopens_label}`
-            : 'Closed right now');
-        }
-        const byWidth: Record<number, Record<PricingTier, number>> = {};
-        // Preferred shape. Falls back to the flat `rates` key, which is
-        // the 22" ladder and predates widths — an older server still
-        // prices the default roll correctly instead of showing nothing.
-        if (Array.isArray(data.widths)) {
-          for (const w of data.widths) {
-            const tiers = toTiers(w?.rates as RateShape);
-            if (typeof w?.in === 'number' && tiers) byWidth[w.in] = tiers;
-          }
-        }
-        if (!Object.keys(byWidth).length) {
-          const flat = toTiers(data.rates as RateShape);
-          if (!flat) throw new Error('unexpected /config shape');
-          byWidth[DEFAULT_SHEET_WIDTH_IN] = flat;
-        }
-        setLiveRatesByWidth(byWidth);
-        const widths = Object.keys(byWidth).map(Number).sort((a, b) => a - b);
-        setOfferedWidths(widths);
-        // A roll that was switched off while this tab was open would
-        // otherwise leave the builder laying out a sheet nobody can buy.
-        setSheetWidthIn((w) => (widths.includes(w) ? w : DEFAULT_SHEET_WIDTH_IN));
-        // min_ft/max_ft (I2) travel with the same response but are validated
-        // separately — a malformed rates shape above already threw, so a bad
-        // shape here just leaves configLimits at its static-constant default
-        // instead of failing the whole fetch.
-        if (typeof data.min_ft === 'number' && typeof data.max_ft === 'number') {
-          setConfigLimits({ minFt: data.min_ft, maxFt: data.max_ft });
-        }
-      })
-      .catch((err) => {
-        console.error('[gangsheet] failed to load live store rates — falling back to static PRICING constants:', err);
-      });
-  }, []);
-  const liveRates = liveRatesByWidth?.[sheetWidthIn] ?? null;
-  const effectiveRates: Record<PricingTier, number> = liveRates ?? {
-    standard: PRICING.standard.rate,
-    rush: PRICING.rush.rate,
-    hotRush: PRICING.hotRush.rate,
-  };
+  }, [refreshPricing]);
 
   // Library data
   const [libraryDesigns, setLibraryDesigns] = useState<{ id: number; name: string; image_url: string; category?: string }[]>([]);
@@ -1589,12 +1509,13 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
     setDesignCount(count);
   }
 
-  // Mirrors constants.ts's calculateSheetCost() but reads the live rate
-  // (effectiveRates) instead of the stale PRICING constant, so the ticker,
-  // Cost tab, and the total_cost value persisted to gang_sheets all agree
-  // with what /dtf actually charges.
-  const totalCost = Math.max(MIN_SHEET_LENGTH_FT, Math.ceil(sheetLengthFt)) * effectiveRates[pricingTier];
-  const costPerDesign = designCount > 0 ? totalCost / designCount : 0;
+  const billedFt = Math.max(configLimits.minFt, Math.ceil(sheetLengthFt));
+  const tierKey = (tier: PricingTier) => tier === 'hotRush' ? 'hot_rush' : tier;
+  const totalCents = sheetCents(currentRoll, billedFt, tierKey(pricingTier));
+  const totalCost = totalCents === null ? null : totalCents / 100;
+  const totalLabel = priceError ? 'Price unavailable' : !pricing ? '—' : sheetLabel(currentRoll, billedFt, tierKey(pricingTier));
+  const costPerDesign = designCount > 0 && totalCost !== null ? totalCost / designCount : null;
+
 
   // ─── Zoom Controls ──────────────────────────────────────────────────────
 
@@ -1995,7 +1916,11 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
   //   ever lands on the canvas (no `.angle` use anywhere in this file) — so
   //   every placement built here always has rotation: 0.
   async function handleCheckoutSheet() {
-    if (mode !== 'customer' || checkingOut) return;
+    if (mode !== 'customer' || checkingOut || closedLabel) return;
+    if (!pricing || priceError) {
+      setCheckoutError('Refresh the page to load current sheet pricing.');
+      return;
+    }
     // I5: nothing to compose/checkout with an empty sheet.
     if (designs.length === 0) {
       setCheckoutError('Add at least one design first');
@@ -2144,7 +2069,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
         }
       }
 
-      navigate('/dtf?from=builder');
+      navigate(`/dtf?from=builder&tier=${tierKey(pricingTier)}`);
     } catch (err: any) {
       setCheckoutError(err?.message || 'Checkout failed. Try again.');
     } finally {
@@ -2652,11 +2577,8 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
         <div className="hidden md:flex items-center gap-3 text-xs text-gray-500">
           <span>{designCount} designs</span>
           <span>{sheetLengthFt}ft</span>
-          {/* M3: never show a fallback-priced dollar figure to a customer —
-              only the live store rate, or '—' until it resolves. Admin may
-              still see the static-fallback price if the live fetch fails. */}
           <span className="font-bold text-green-700">
-            {mode === 'customer' && !liveRates ? '—' : `$${totalCost.toFixed(2)}`}
+            {totalLabel}
           </span>
         </div>
 
@@ -2681,11 +2603,11 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
         {mode === 'customer' && (
           <button
             onClick={handleCheckoutSheet}
-            disabled={checkingOut || exporting || !liveRates || !!closedLabel}
+            disabled={checkingOut || exporting || !pricing || priceError || !!closedLabel}
             className="hidden md:flex items-center gap-1 px-3 py-1.5 bg-green-600 text-white text-xs font-medium rounded-lg hover:bg-green-700 disabled:opacity-50"
           >
             <DollarSign className="w-3 h-3" />
-            {closedLabel ?? (checkingOut ? 'Preparing…' : !liveRates ? 'Loading current pricing…' : 'Checkout this sheet')}
+            {closedLabel ?? (checkingOut ? 'Preparing…' : priceError ? 'Refresh for pricing' : !pricing ? 'Loading current pricing…' : totalCost === null ? 'Review quote options' : 'Checkout this sheet')}
           </button>
         )}
       </header>
@@ -2992,7 +2914,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
                       <div className={`mt-1 grid ${offeredWidths.length > 2 ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5`}>
                         {offeredWidths.map((w) => {
                           const active = w === sheetWidthIn;
-                          const rate = liveRatesByWidth?.[w]?.[pricingTier];
+                          const roll = widths.find(option => option.in === w);
                           return (
                             <button
                               key={w}
@@ -3006,7 +2928,7 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
                             >
                               <span className="block text-xs font-bold">{w}&quot;</span>
                               <span className="block text-[10px] opacity-80">
-                                {rate != null ? `$${rate.toFixed(2)}/ft` : '—/ft'}
+                                {roll ? sheetLabel(roll, billedFt, tierKey(pricingTier)) : '—'}
                               </span>
                             </button>
                           );
@@ -3395,12 +3317,8 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
             {/* Pricing Panel */}
             {activePanel === 'pricing' && (
               <div className="space-y-4">
-                <p className="text-xs font-semibold text-gray-500 uppercase">KolorMatrix Pricing</p>
+                <p className="text-xs font-semibold text-gray-500 uppercase">Sheet totals · {billedFt} ft</p>
 
-                {/* Tier selector — label/desc stay the static PRICING copy
-                    (brief-approved: they don't map cleanly onto /config's
-                    "promises" strings), but the $/ft figure is always the
-                    live store rate. */}
                 <div className="space-y-2">
                   {(Object.keys(PRICING) as PricingTier[]).map((key) => {
                     const tier = PRICING[key];
@@ -3412,15 +3330,20 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
                         <div className="flex justify-between items-center">
                           <span className="text-sm font-semibold text-gray-900">{tier.label}</span>
                           <span className="text-sm font-bold text-orange-600">
-                            {mode === 'customer' && !liveRates ? '—/ft' : `$${effectiveRates[key].toFixed(2)}/ft`}
+                            {currentRoll ? sheetLabel(currentRoll, billedFt, tierKey(key)) : '—'}
                           </span>
                         </div>
-                        <p className="text-[10px] text-gray-500 mt-0.5">{tier.desc}</p>
+                        <p className="text-[10px] text-gray-500 mt-0.5">{pricing?.tiers[tierKey(key)].reason ?? pricing?.promises[tierKey(key)] ?? tier.desc}</p>
                       </button>
                     );
                   })}
                 </div>
 
+                {pricing && totalCost === null && (
+                  <a href={`tel:${BUSINESS.phoneE164}`} className="block text-sm font-semibold text-orange-700 underline">
+                    Call {BUSINESS.phone} for a quote
+                  </a>
+                )}
                 {/* Cost breakdown */}
                 <div className="bg-gray-50 rounded-xl p-4 space-y-2">
                   <div className="flex justify-between text-sm">
@@ -3428,9 +3351,9 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
                     <span className="font-bold text-gray-900">{sheetLengthFt} ft</span>
                   </div>
                   <div className="flex justify-between text-sm">
-                    <span className="text-gray-600">Rate</span>
+                    <span className="text-gray-600">Average per foot</span>
                     <span className="text-gray-900">
-                      {mode === 'customer' && !liveRates ? '—/ft' : `$${effectiveRates[pricingTier].toFixed(2)}/ft`}
+                      {totalCost === null ? '—' : `$${(totalCost / billedFt).toFixed(2)}`}
                     </span>
                   </div>
                   <div className="flex justify-between text-sm">
@@ -3440,14 +3363,14 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
                   <div className="border-t border-gray-200 pt-2 flex justify-between">
                     <span className="text-sm font-semibold text-gray-900">Total Cost</span>
                     <span className="text-lg font-black text-green-700">
-                      {mode === 'customer' && !liveRates ? '—' : `$${totalCost.toFixed(2)}`}
+                      {totalLabel}
                     </span>
                   </div>
                   {designCount > 0 && (
                     <div className="flex justify-between text-xs text-gray-500">
                       <span>Cost per design</span>
                       <span className="font-semibold">
-                        {mode === 'customer' && !liveRates ? '—' : `$${costPerDesign.toFixed(2)}`}
+                        {costPerDesign === null ? '—' : `$${costPerDesign.toFixed(2)}`}
                       </span>
                     </div>
                   )}
@@ -3530,15 +3453,15 @@ export default function GangSheetBuilder({ mode = 'admin' }: GangSheetBuilderPro
           {saving ? 'Saving' : justSaved ? 'Saved' : 'Save'}
         </button>
         <span className="flex-1 text-center text-xs font-bold text-green-700 whitespace-nowrap">
-          {mode === 'customer' && !liveRates ? '—' : `$${totalCost.toFixed(2)}`}
+          {totalLabel}
         </span>
         {mode === 'customer' ? (
           <button
             onClick={handleCheckoutSheet}
-            disabled={checkingOut || exporting || !liveRates || !!closedLabel}
+            disabled={checkingOut || exporting || !pricing || priceError || !!closedLabel}
             className="px-3 py-2 bg-green-600 text-white text-xs font-medium rounded-lg whitespace-nowrap flex-shrink-0 disabled:opacity-50"
           >
-            {closedLabel ? 'Closed' : checkingOut ? '...' : !liveRates ? 'Loading…' : 'Checkout'}
+            {closedLabel ? 'Closed' : checkingOut ? '...' : priceError ? 'Refresh' : !pricing ? 'Loading…' : totalCost === null ? 'Options' : 'Checkout'}
           </button>
         ) : null}
         {/* No Export on the mobile bar in either mode: full-res client-side

@@ -7,16 +7,16 @@ import { sendInstantQuoteToCustomer, sendInstantQuoteToAdmin } from '../services
 import { recordActivity } from './events.js';
 import { authenticate, adminOnly } from '../middleware/auth.js';
 import { cardFeeCents } from './invoices.js';
-import { retailPrice } from '../lib/pricing.js';
+import { retailPrice, toCents2 } from '../lib/pricing.js';
+import { loadPricing } from '../services/shopPricing.js';
+import { priceDecorated } from '../lib/shopPricing.js';
 import { requireShopOpen } from '../lib/shopStatus.js';
 import { tierForWholesale, garmentFamilyFor } from '../lib/garmentTier.js';
 
 const router = Router();
-
-// DTF press-only labor, $ per garment pressed. Kevin's rate (2026-08-15).
-// Mirrored for display in client/src/pages/InstantQuotePage.tsx
-// (PRESS_ONLY_RATE) — keep the two in sync.
-const PRESS_ONLY_RATE = 3;
+// This metadata survives only within the server process, never JSON.
+const productCost = Symbol('catalog wholesale');
+const shopMethods = new Set(['DTF', 'Screen Print', 'Vinyl', 'Embroidery', 'Sublimation']);
 
 function getStripe() {
   const key = process.env.STRIPE_SECRET_KEY;
@@ -41,7 +41,7 @@ function getStripe() {
  *     colorsPerLocation:  1-6, only meaningful for Screen Print (charges_per_color)
  *     rush:               boolean
  *   }
- *   tables = { garments[], printMethods[], quantityTiers[], settings }
+ *   tables = { garments[], printMethods[], quantityTiers[], settings, shopPricing }
  * ------------------------------------------------------------------------- */
 export function computeQuote(inputs, tables) {
   const {
@@ -66,7 +66,7 @@ export function computeQuote(inputs, tables) {
     sizes = inputs.sizes
       .map((s) => ({ size: String(s.size || '').trim(), quantity: Number(s.quantity) || 0 }))
       .filter((s) => s.quantity > 0);
-    if (sizes.length === 0) {
+    if (sizes.length === 0 || sizes.some((s) => !Number.isSafeInteger(s.quantity))) {
       throw new Error('quantity must be a positive integer');
     }
   } else if (Number.isInteger(inputs.quantity) && inputs.quantity > 0) {
@@ -76,7 +76,8 @@ export function computeQuote(inputs, tables) {
   }
   const quantity = sizes.reduce((n, s) => n + s.quantity, 0);
 
-  if (!Number.isInteger(numLocations) || numLocations < 1) {
+  if (!Number.isSafeInteger(quantity)) throw new Error('quantity must be a positive integer');
+  if (!Number.isSafeInteger(numLocations) || numLocations < 1) {
     throw new Error('numLocations must be a positive integer');
   }
   if (!Number.isInteger(colorsPerLocation) || colorsPerLocation < 1) {
@@ -105,7 +106,9 @@ export function computeQuote(inputs, tables) {
   }
 
   const method = tables.printMethods.find((m) => m.name === methodName && m.active !== false);
-  if (!method) throw new Error(`Unknown print method: ${methodName}`);
+  // Vinyl and sublimation don't have entries in older installations.
+  const menuOnly = tables.shopPricing && ['Vinyl', 'Sublimation'].includes(methodName);
+  if (!method && !menuOnly) throw new Error(`Unknown print method: ${methodName}`);
 
   // Quantity-tier lookup pools across the whole order when the caller
   // passes discountQuantity (total pieces across all garment lines), so
@@ -115,7 +118,6 @@ export function computeQuote(inputs, tables) {
   const tier = tables.quantityTiers.find(
     (t) => discountQuantity >= t.min_qty && (t.max_qty === null || t.max_qty === undefined || discountQuantity <= t.max_qty)
   );
-  if (!tier) throw new Error(`No quantity tier matches quantity ${discountQuantity}`);
 
   const settings = tables.settings;
   if (!settings) throw new Error('Missing instant_quote_settings row');
@@ -137,12 +139,6 @@ export function computeQuote(inputs, tables) {
     return best ? best.v : fallback;
   };
   const garmentCost = resolveBreak(garment.qty_breaks, Number(garment.base_cost));
-  const perPiecePrint = resolveBreak(method.qty_breaks, Number(method.base_per_piece_cost));
-  const setupFee = Number(method.setup_fee_per_color);
-  const chargesPerColor = method.charges_per_color === true;
-  const discountPct = Number(tier.discount_pct);
-  const rushPct = Number(settings.rush_surcharge_pct);
-  const markup = Number(settings.markup_multiplier);
   // Per-size upcharge table. Two shapes are supported:
   //   legacy flat:   {"2XL": 2, "3XL": 4}                 — applies to every garment
   //   per-category:  {"default": {...}, "Hoodie": {...}}  — garment name wins,
@@ -156,6 +152,49 @@ export function computeQuote(inputs, tables) {
   const defaultUpcharges = isNested ? (rawUpcharges.default || {}) : {};
   // Per-size fallback: a category row only overrides the sizes it sets.
   const upchargeFor = (sz) => Number((garmentUpcharges[sz] ?? defaultUpcharges[sz]) || 0);
+
+  // The new price book already includes its own quantity tiers, garment
+  // allowance, minimums, setup and rush. Never apply the legacy multipliers
+  // to these retail prices or pool unrelated decorations to earn discounts.
+  const rushDays = Math.max(0, Number(inputs.rushDays) || (rush ? 1 : 0));
+  if (tables.shopPricing && shopMethods.has(methodName)) {
+    // Shop rates are flat for today or tomorrow. Legacy DTG keeps its ladder.
+    const standardDays = Number(settings.standard_turnaround);
+    const shopRushDays = inputs.rushDays == null && rush ? Math.max(1, standardDays - 1)
+      : rushDays >= standardDays - 1 ? rushDays : 0;
+    // The stock sublimation tee is white/light 100% polyester. A customer-
+    // selected catalog blank needs a fabric check before a price is binding.
+    if (methodName === 'Sublimation' && (pickedProduct || garmentName !== 'T-shirt' ||
+        !/^(white|natural|light blue|light pink|pale yellow|sand|ash|ice blue)$/i.test(String(inputs.color || '').trim()))) {
+      throw Object.assign(new Error('Choose a light polyester T-shirt or request a fabric review.'), { code: 'MANUAL_QUOTE' });
+    }
+    const sizeUpchargeTotal = sizes.reduce((sum, s) => sum + upchargeFor(s.size) * s.quantity, 0);
+    const price = priceDecorated({
+      quantity, garmentName, qualityTier, methodName, numLocations, colorsPerLocation,
+      rushDays: shopRushDays, standardDays,
+      sizeUpchargeTotal, garmentCost: pickedProduct?.[productCost] ?? Number(garment.base_cost),
+      blankRetail: pickedProduct?.your_price, stitches: inputs.stitches,
+    }, tables.shopPricing);
+    if (price) {
+      const { total, setup, rushSurcharge, turnaroundDays } = price;
+      return {
+        total, quantity, per_shirt: toCents2(total / quantity), turnaround_days: turnaroundDays,
+        breakdown: {
+          num_locations: numLocations, colors_per_location: colorsPerLocation,
+          base: toCents2(total - setup - rushSurcharge), setup, rush_surcharge: rushSurcharge,
+          quantity_discount: 0, discount_pct: 0, rush_days: shopRushDays,
+        },
+      };
+    }
+  }
+  if (!method) throw new Error(`Unknown print method: ${methodName}`);
+  if (!tier) throw new Error(`No quantity tier matches quantity ${discountQuantity}`);
+  const perPiecePrint = resolveBreak(method.qty_breaks, Number(method.base_per_piece_cost));
+  const setupFee = Number(method.setup_fee_per_color);
+  const chargesPerColor = method.charges_per_color === true;
+  const discountPct = Number(tier.discount_pct);
+  const rushPct = Number(settings.rush_surcharge_pct);
+  const markup = Number(settings.markup_multiplier);
 
   // base = Σ over sizes of (garment_cost + upcharge_size + per_piece_print × num_locations) × qty_s
   // Same shape as the old formula when there's no upcharge, but accommodates
@@ -186,7 +225,6 @@ export function computeQuote(inputs, tables) {
   // of base. Legacy callers sending only rush:true price as one day.
   // Same-day (rushDays >= standard turnaround, i.e. need-by is today)
   // charges the flat same_day_rush_pct premium instead of the ladder.
-  const rushDays = Math.max(0, Number(inputs.rushDays) || (rush ? 1 : 0));
   const sameDayPct = Number(settings.same_day_rush_pct ?? 0.75);
   const isSameDay = rushDays >= Number(settings.standard_turnaround || 10);
   const rushSurcharge = isSameDay
@@ -238,7 +276,9 @@ let _cacheAt = 0;
 const CACHE_MS = 60_000;
 
 export async function loadPricingTables(force = false) {
-  if (!force && _cache && Date.now() - _cacheAt < CACHE_MS) return _cache;
+  // Only legacy rows are cached. Always read the latest shop revision.
+  const shopPricing = await loadPricing();
+  if (!force && _cache && Date.now() - _cacheAt < CACHE_MS) return { ..._cache, shopPricing };
 
   const [garments, printMethods, quantityTiers, settingsRows] = await Promise.all([
     pool.query('SELECT * FROM instant_quote_garments WHERE active = true ORDER BY sort_order'),
@@ -254,7 +294,7 @@ export async function loadPricingTables(force = false) {
     settings: settingsRows.rows[0],
   };
   _cacheAt = Date.now();
-  return _cache;
+  return { ..._cache, shopPricing };
 }
 
 export function invalidatePricingCache() {
@@ -271,14 +311,69 @@ export function invalidatePricingCache() {
 async function resolvePickedProductPrice(ss_id) {
   if (!ss_id) return null;
   const { rows } = await pool.query(
-    'SELECT ss_id, name, base_price, custom_price FROM products WHERE ss_id = $1 LIMIT 1',
+    `SELECT ss_id, name, base_price, custom_price FROM catalog_products WHERE ss_id = $1 LIMIT 1`,
     [String(ss_id)]
   );
   if (!rows.length) return null;
   const p = rows[0];
   const yourPrice = retailPrice(p);
   if (!(yourPrice > 0)) return null;
-  return { ss_id: p.ss_id, name: p.name, your_price: yourPrice };
+  return { ss_id: p.ss_id, name: p.name, your_price: yourPrice,
+    [productCost]: Number(p.base_price) > 0 ? Number(p.base_price) : undefined };
+}
+
+// Never accept client-supplied product prices, including through the
+// older pickedProduct shape. Resolve the exact same SKU on preview and save.
+export async function canonicalInputs(body, resolve = resolvePickedProductPrice, standardDays = 7) {
+  const { pickedProduct, ...inputs } = body;
+  // Recalculation in the quote editor can select a service level without
+  // resubmitting the original calendar date (which may already have passed).
+  if (['standard', 'rush', 'hot_rush'].includes(inputs.speed)) {
+    inputs.rushDays = inputs.speed === 'standard' ? 0
+      : inputs.speed === 'hot_rush' ? Number(standardDays) : Math.max(1, Number(standardDays) - 1);
+    inputs.rush = inputs.rushDays > 0;
+  }
+  if (inputs.dateNeeded) {
+    const date = String(inputs.dateNeeded);
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York' }).format(new Date());
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || date < today) {
+      throw new Error('Date needed must be today or later.');
+    }
+    const daysOut = (Date.parse(date) - Date.parse(today)) / 86_400_000;
+    inputs.rushDays = shopMethods.has(inputs.methodName) && daysOut > 1
+      ? 0 : Math.max(0, Number(standardDays) - daysOut);
+    inputs.rush = inputs.rushDays > 0;
+  }
+  const id = inputs.productSsId || pickedProduct?.ss_id || inputs.catalog_product?.ss_id;
+  if (id) {
+    inputs.productSsId = String(id);
+    inputs.pickedProduct = await resolve(inputs.productSsId);
+    if (!inputs.pickedProduct) {
+      throw Object.assign(new Error('We need to check this garment’s price. Send it for review.'), { code: 'MANUAL_QUOTE' });
+    }
+  }
+  if (inputs.locations && typeof inputs.locations === 'object') {
+    inputs.numLocations = ['front', 'back', 'sleeve'].filter((k) => inputs.locations[k]).length;
+  }
+  return inputs;
+}
+
+// Legacy computation uses wholesale inputs. Expose only final customer
+// amounts on public responses and in the saved, customer-visible snapshot.
+export function publicQuote(result) {
+  const { total, quantity, per_shirt, turnaround_days, breakdown: b } = result;
+  const factor = b.markup_multiplier ?? 1;
+  const setup = toCents2(b.setup * factor);
+  const rush_surcharge = toCents2(b.rush_surcharge * factor);
+  const quantity_discount = toCents2(b.quantity_discount * factor);
+  return {
+    total, quantity, per_shirt, turnaround_days,
+    breakdown: {
+      num_locations: b.num_locations, colors_per_location: b.colors_per_location,
+      base: toCents2(total - setup - rush_surcharge + quantity_discount),
+      setup, rush_surcharge, quantity_discount, discount_pct: b.discount_pct,
+    },
+  };
 }
 
 /* ---------------------------------------------------------------------------
@@ -287,16 +382,15 @@ async function resolvePickedProductPrice(ss_id) {
 router.post('/calculate', async (req, res, next) => {
   try {
     const tables = await loadPricingTables();
-    const inputs = { ...req.body };
-    if (inputs.productSsId) {
-      const picked = await resolvePickedProductPrice(inputs.productSsId);
-      if (picked) inputs.pickedProduct = picked;
-    }
-    const result = computeQuote(inputs, tables);
+    const inputs = await canonicalInputs(req.body || {}, undefined, tables.settings.standard_turnaround);
+    const result = publicQuote(computeQuote(inputs, tables));
     if (inputs.pickedProduct) result.picked_product = inputs.pickedProduct;
     res.json(result);
   } catch (err) {
-    if (err.message.startsWith('Unknown') || err.message.startsWith('No quantity') || err.message.includes('must be')) {
+    if (err.code === 'MANUAL_QUOTE') {
+      return res.status(422).json({ code: err.code, error: err.message });
+    }
+    if (err.message.startsWith('Unknown') || err.message.startsWith('No quantity') || err.message.includes('must be') || err.message.startsWith('Date needed')) {
       return res.status(400).json({ error: err.message });
     }
     next(err);
@@ -347,6 +441,7 @@ router.post('/save', async (req, res, next) => {
 
     const tables = await loadPricingTables();
 
+    const pressOnly = tables.shopPricing.rules.pressOnly;
     // Pool quantities across all priced garment lines so the quantity-tier
     // discount reflects the whole order (5 tees + 6 caps ⇒ the 11+ tier).
     const pooledQty = items.reduce((sum, item) => {
@@ -405,7 +500,7 @@ router.post('/save', async (req, res, next) => {
           inputs: null,
           pickedProductMeta: null,
           calc: isPressOnly
-            ? { quantity, per_shirt: PRESS_ONLY_RATE, total: quantity * PRESS_ONLY_RATE, turnaround_days: 0 }
+            ? { quantity, per_shirt: pressOnly, total: toCents2(quantity * pressOnly), turnaround_days: 0 }
             : { quantity, per_shirt: 0, total: 0, turnaround_days: 0 },
           custom: {
             description,
@@ -421,33 +516,46 @@ router.post('/save', async (req, res, next) => {
       if (!item.inputs || typeof item.inputs !== 'object') {
         return res.status(400).json({ error: `items[${i}].inputs is required` });
       }
-      const effectiveInputs = { ...item.inputs, discountQuantity: pooledQty };
-      let pickedProductMeta = null;
-      if (effectiveInputs.productSsId) {
-        const picked = await resolvePickedProductPrice(effectiveInputs.productSsId);
-        if (picked) {
-          effectiveInputs.pickedProduct = picked;
-          pickedProductMeta = picked;
-        }
-      }
-      let calc;
       try {
-        calc = computeQuote(effectiveInputs, tables);
+        const inputs = await canonicalInputs({ ...item.inputs, discountQuantity: pooledQty }, undefined, tables.settings.standard_turnaround);
+        const calc = publicQuote(computeQuote(inputs, tables));
+        itemRows.push({
+          index: i, kind: 'catalog', inputs, calc, pickedProductMeta: inputs.pickedProduct || null,
+          design_url: item.design_url || null,
+          extra_design_urls: Array.isArray(item.extra_design_urls) ? item.extra_design_urls : [],
+        });
       } catch (err) {
-        return res.status(400).json({ error: `items[${i}]: ${err.message}` });
+        if (err.code !== 'MANUAL_QUOTE') {
+          return res.status(400).json({ error: `items[${i}]: ${err.message}` });
+        }
+        // A valid request outside the price book can still reach the shop.
+        // It carries no payable amount, and no placeholder price of zero.
+        const inp = item.inputs;
+        const quantity = inp.sizes?.length
+          ? inp.sizes.reduce((s, row) => s + Number(row.quantity), 0) : Number(inp.quantity);
+        if (!Number.isSafeInteger(quantity) || quantity < 1) {
+          return res.status(400).json({ error: 'quantity must be a positive integer' });
+        }
+        const description = [inp.qualityTier, inp.garmentName, inp.methodName, inp.color].filter(Boolean).join(' ');
+        const notes = [err.message, inp.productSsId && `SKU ${inp.productSsId}`,
+          `${inp.numLocations} location(s)`, inp.methodName === 'Screen Print' && `${inp.colorsPerLocation} inks`,
+          inp.stitches && `${inp.stitches} stitches`, inp.sizes?.map(s => `${s.size} × ${s.quantity}`).join(', '),
+        ].filter(Boolean).join(' · ');
+        itemRows.push({
+          index: i, kind: 'custom', inputs: null, pickedProductMeta: null, custom: { quantity, description, notes },
+          calc: { quantity, per_shirt: 0, total: 0, turnaround_days: 0 },
+          design_url: item.design_url || null,
+          extra_design_urls: Array.isArray(item.extra_design_urls) ? item.extra_design_urls : [],
+        });
       }
-      itemRows.push({
-        index: i,
-        kind: 'catalog',
-        inputs: item.inputs,
-        pickedProductMeta,
-        calc,
-        design_url: item.design_url || null,
-        extra_design_urls: Array.isArray(item.extra_design_urls) ? item.extra_design_urls : [],
-      });
     }
 
-    const grandTotal = itemRows.reduce((s, r) => s + r.calc.total, 0);
+    const grandTotal = toCents2(itemRows.reduce((s, r) => s + r.calc.total, 0));
+    const needsReview = itemRows.some((item) => item.kind === 'custom' && item.custom.service !== 'press-only');
+    if (req.body.expected_total != null &&
+        (needsReview || toCents2(req.body.expected_total) !== grandTotal)) {
+      return res.status(409).json({ error: 'Pricing has changed. Refresh your quote before paying a deposit.' });
+    }
     const grandQuantity = itemRows.reduce((s, r) => s + r.calc.quantity, 0);
     const perShirtAvg = grandQuantity > 0
       ? Math.round((grandTotal / grandQuantity) * 100) / 100
@@ -489,6 +597,7 @@ router.post('/save', async (req, res, next) => {
         design_url: r.design_url,
         extra_design_urls: r.extra_design_urls,
       })),
+      needs_review: needsReview,
       grand_total: grandTotal,
       grand_quantity: grandQuantity,
       // 'es' when saved from /es/cotizacion — downstream customer emails
@@ -539,7 +648,7 @@ router.post('/save', async (req, res, next) => {
         // prices NULL so the admin editor prompts them to price manually.
         const isPress = r.custom.service === 'press-only';
         const customNotes = isPress
-          ? `DTF pressing — auto-priced $${PRESS_ONLY_RATE}/each. Transfer printing (if any) priced after art review.${r.custom.notes ? ` Notes: ${r.custom.notes}` : ''}`
+          ? `DTF pressing — auto-priced $${pressOnly.toFixed(2)}/each. Transfer printing (if any) priced after art review.${r.custom.notes ? ` Notes: ${r.custom.notes}` : ''}`
           : (r.custom.notes
             ? `Custom item. Notes: ${r.custom.notes}`
             : 'Custom item — priced after review.');
@@ -597,7 +706,9 @@ router.post('/save', async (req, res, next) => {
           r.calc.total,
           r.kind === 'rhinestone'
             ? `Rhinestone estimate: ${inp.designSize}; ${inp.stoneCount} stones per placement; ${inp.numLocations} placement(s); ${inp.rush ? 'rush' : 'standard'}. Final stone count confirmed after artwork review.`
-            : null,
+            : inp.methodName === 'Embroidery'
+              ? `Embroidery estimate · ${inp.stitches ?? tables.shopPricing.rules.includedStitches} stitches per logo · ${inp.numLocations} location(s). Verify art before production.`
+              : inp.methodName === 'Sublimation' ? 'Light 100% polyester tee. Confirm fabric before production.' : null,
         ],
       );
     }
@@ -645,7 +756,7 @@ router.post('/lock-in', requireShopOpen({ extra: 'Your quote is saved and we\u20
     if (!quote_id) return res.status(400).json({ error: 'quote_id is required' });
 
     const { rows } = await pool.query(
-      `SELECT id, customer_email, customer_name, product_name, calculated_price, design_type
+      `SELECT id, customer_email, customer_name, product_name, calculated_price, design_type, inputs_json
          FROM quotes WHERE id = $1`,
       [quote_id]
     );
@@ -653,6 +764,9 @@ router.post('/lock-in', requireShopOpen({ extra: 'Your quote is saved and we\u20
     if (!quote) return res.status(404).json({ error: 'Quote not found' });
     if (quote.design_type !== 'instant-quote') {
       return res.status(400).json({ error: 'This endpoint only locks in instant-quote calculator orders' });
+    }
+    if (quote.inputs_json?.needs_review) {
+      return res.status(409).json({ error: 'The shop needs to confirm pricing before a deposit.' });
     }
     const total = Number(quote.calculated_price);
     if (!Number.isFinite(total) || total <= 0) {
@@ -734,7 +848,7 @@ router.post('/lock-in', requireShopOpen({ extra: 'Your quote is saved and we\u20
  * ('T-shirt', 'Hoodie', ...) so the boundaries come from the same rows
  * the price does; omitted, it is inferred from the catalog name/category.
  *
- * Responds { quality_tier, wholesale, garment, anchors, boundaries } --
+ * Returns the tier only. Cost anchors and wholesale prices stay private.
  * quality_tier is null when the blank has no wholesale price on file,
  * and the caller falls back to asking the customer.
  * ------------------------------------------------------------------------- */
@@ -775,10 +889,7 @@ router.get('/product-tier', async (req, res, next) => {
       name: row.name,
       brand: row.brand,
       garment: family,
-      wholesale: Number.isFinite(wholesale) && wholesale > 0 ? wholesale : null,
       quality_tier: result?.quality_tier ?? null,
-      boundaries: result?.boundaries ?? [],
-      anchors: anchors.filter((a) => a.active !== false),
     });
   } catch (err) { next(err); }
 });
@@ -790,24 +901,29 @@ router.get('/options', async (_req, res, next) => {
     res.json({
       garments: t.garments.map((g) => ({
         id: g.id, name: g.name, quality_tier: g.quality_tier,
-        base_cost: Number(g.base_cost), image_url: g.image_url,
+        image_url: g.image_url,
         // Lets the catalogue's guided picker resolve each garment × tier
         // to its recommended blank via /api/products/by-ssid/:ssId.
         default_ss_id: g.default_ss_id ?? null,
       })),
-      print_methods: t.printMethods.map((m) => ({
+      print_methods: [
+        ...t.printMethods,
+        ...['Vinyl', 'Sublimation']
+          .filter((name) => !t.printMethods.some((m) => m.name === name))
+          .map((name) => ({ id: name, name, charges_per_color: false })),
+      ].map((m) => ({
         id: m.id, name: m.name, charges_per_color: m.charges_per_color,
       })),
       quantity_tiers: t.quantityTiers.map((q) => ({
         id: q.id, min_qty: q.min_qty, max_qty: q.max_qty, discount_pct: Number(q.discount_pct),
       })),
       settings: {
-        markup_multiplier: Number(t.settings.markup_multiplier),
-        rush_surcharge_pct: Number(t.settings.rush_surcharge_pct),
-        same_day_rush_pct: Number(t.settings.same_day_rush_pct ?? 0.75),
+        press_only: t.shopPricing.rules.pressOnly,
+        included_stitches: t.shopPricing.rules.includedStitches,
+        rush_surcharge_pct: t.shopPricing.rules.nextDay / 100,
+        same_day_rush_pct: t.shopPricing.rules.sameDay / 100,
         standard_turnaround: t.settings.standard_turnaround,
         rush_turnaround: t.settings.rush_turnaround,
-        size_upcharges: t.settings.size_upcharges || {},
       },
     });
   } catch (err) { next(err); }

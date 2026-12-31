@@ -4,44 +4,67 @@ import { Plus, Trash2, Copy, Loader2, Search, Calculator, LayoutGrid, X } from '
 import type { Product, Quote, QuoteItem } from '@/lib/api';
 import { fetchAdminProducts, replaceQuoteItems, calculateInstantPrice } from '@/lib/api';
 
-// Pull the original instant-quote inputs off a quote so the admin recalc
-// button can re-run the same pricing formula the customer saw. Defensive:
-// older quotes (or admin-created ones) won't have inputs_json; we fall back
-// to sensible defaults (DTF on a Standard T-shirt, 1 color).
+// Keep original decoration choices attached to their draft, even after
+// duplicating or deleting another line. Never apply line one's method to
+// every garment or reprice a custom or rhinestone line as a T-shirt.
 type RecalcDefaults = {
   garmentName: string;
   qualityTier: string;
   methodName: string;
   colorsPerLocation: number;
+  numLocations: number;
   rush: boolean;
+  rushDays?: number;
+  stitches?: number;
+  productSsId?: string;
 };
-function readRecalcDefaults(q: Quote): RecalcDefaults {
-  const fallback: RecalcDefaults = {
-    garmentName: 'T-shirt',
-    qualityTier: 'Standard',
-    methodName: 'DTF',
-    colorsPerLocation: 1,
-    rush: false,
-  };
-  const ij = q.inputs_json as
-    | { items?: Array<{ inputs?: Partial<RecalcDefaults> }> }
-    | null
-    | undefined;
-  const first = ij?.items?.[0]?.inputs;
-  if (!first) return fallback;
-  return {
-    garmentName: typeof first.garmentName === 'string' ? first.garmentName : fallback.garmentName,
-    qualityTier: typeof first.qualityTier === 'string' ? first.qualityTier : fallback.qualityTier,
-    methodName: typeof first.methodName === 'string' ? first.methodName : fallback.methodName,
-    colorsPerLocation: Number.isFinite(Number(first.colorsPerLocation))
-      ? Number(first.colorsPerLocation) : fallback.colorsPerLocation,
-    rush: typeof first.rush === 'boolean' ? first.rush : fallback.rush,
-  };
+const genericLine: RecalcDefaults = {
+  garmentName: 'T-shirt', qualityTier: 'Standard', methodName: 'DTF',
+  colorsPerLocation: 1, numLocations: 1, rush: false,
+};
+type Snapshot = {
+  kind?: string;
+  inputs?: Partial<RecalcDefaults> & {color?: string};
+  picked_product?: {name?: string; ss_id?: string};
+  custom?: { description?: string };
+};
+function readRecalcDefaults(q: Quote, item: QuoteItem, index: number): RecalcDefaults | null {
+  let data = q.inputs_json;
+  if (typeof data === 'string') {
+    try { data = JSON.parse(data); } catch { return null; }
+  }
+  const saved = (data as {items?: Snapshot[]} | null)?.items;
+  if (!Array.isArray(saved) || !saved.length) return genericLine;
+  const name = (line: Snapshot) => line.picked_product?.name || line.custom?.description ||
+    [line.inputs?.qualityTier, line.inputs?.garmentName].filter(Boolean).join(' ');
+  let line = saved[item.position ?? index];
+  // Item replacement may have changed positions since the initial quote.
+  if (item.product_name && name(line ?? {}) !== item.product_name) {
+    const matches = saved.filter(s => name(s) === item.product_name &&
+      (!item.color || !s.inputs?.color || s.inputs.color === item.color));
+    if (matches.length !== 1) return null;
+    line = matches[0];
+  }
+  if (line?.kind && line.kind !== 'catalog') return null;
+  const original = line?.inputs;
+  return original ? {
+    garmentName: original.garmentName || genericLine.garmentName,
+    qualityTier: original.qualityTier || genericLine.qualityTier,
+    methodName: original.methodName || genericLine.methodName,
+    colorsPerLocation: Number(original.colorsPerLocation) || 1,
+    numLocations: Number(original.numLocations) || 1,
+    rush: original.rush === true,
+    rushDays: original.rushDays,
+    stitches: original.stitches,
+    productSsId: original.productSsId || line?.picked_product?.ss_id,
+  } : null;
 }
 
 // Internal draft row — sizes/print_areas always arrays in UI state so the
 // JSX never has to handle `unknown`.
 type DraftItem = {
+  recalc?: RecalcDefaults | null;
+  design_url?: string | null;
   id?: number;
   product_id: number | null;
   product_name: string;
@@ -80,7 +103,7 @@ export const FEE_PRESETS = [
   'Misc Fee',
 ];
 
-function quoteItemToDraft(it: QuoteItem): DraftItem {
+function quoteItemToDraft(it: QuoteItem, index: number, quote: Quote): DraftItem {
   const sizes = Array.isArray(it.sizes)
     ? (it.sizes as Array<{ size: string; quantity: number }>)
         .filter((s) => s && typeof s === 'object')
@@ -91,6 +114,8 @@ function quoteItemToDraft(it: QuoteItem): DraftItem {
     : [];
   return {
     id: it.id,
+    recalc: readRecalcDefaults(quote, it, index),
+    design_url: it.design_url,
     product_id: it.product_id ?? null,
     product_name: it.product_name ?? '',
     color: it.color ?? '',
@@ -145,7 +170,7 @@ export default function QuoteItemsEditor({
     !(parseFloat(d.flat_quantity) > 0);
 
   const [drafts, setDrafts] = useState<DraftItem[]>(() =>
-    (quote.items || []).map(quoteItemToDraft).filter((d) => !isEmptyItem(d)));
+    (quote.items || []).map((it, i) => quoteItemToDraft(it, i, quote)).filter((d) => !isEmptyItem(d)));
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [recalcingIdx, setRecalcingIdx] = useState<number | null>(null);
@@ -160,6 +185,7 @@ export default function QuoteItemsEditor({
   // thin (empty colors/sizes, base_price 0) — for those, fall back to the
   // live-cost endpoint, which pulls colors/sizes/costs straight from S&S.
   type ProductMeta = {
+    ssId?: string;
     colors: string[]; sizes: string[];
     retail: number | null; custom: number | null; costMin: number | null;
   };
@@ -201,7 +227,7 @@ export default function QuoteItemsEditor({
           const retail = Number(prod?.retail_price);
           const custom = Number(prod?.custom_price);
           setProductMeta((prev) => ({ ...prev, [id]: {
-            colors, sizes,
+            colors, sizes, ssId: prod.ss_id ? String(prod.ss_id) : undefined,
             retail: Number.isFinite(retail) && retail > 0 ? retail : null,
             custom: Number.isFinite(custom) && custom > 0 ? custom : null,
             costMin,
@@ -230,17 +256,18 @@ export default function QuoteItemsEditor({
     if (autoPriceTimer.current) clearTimeout(autoPriceTimer.current);
     autoPriceTimer.current = setTimeout(() => {
       const d = draftsRef.current[i];
-      if (d && !d.unit_price.trim() && draftQuantity(d) > 0) void recalcLine(i);
+      if (d && d.recalc !== null && !d.unit_price.trim() && !d.line_total.trim() &&
+          draftQuantity(d) > 0) void recalcLine(i);
     }, 800);
   }
-  const recalcDefaults = useMemo(() => readRecalcDefaults(quote), [quote]);
-  const [rushOverride, setRushOverride] = useState<boolean>(recalcDefaults.rush);
+  const [rushOverride, setRushOverride] = useState<'saved' | 'standard' | 'rush' | 'hot_rush'>('saved');
 
   // Reset when a different quote is opened.
   useEffect(() => {
-    setDrafts((quote.items || []).map(quoteItemToDraft).filter((d) => !isEmptyItem(d)));
+    setDrafts((quote.items || []).map((it, i) => quoteItemToDraft(it, i, quote)).filter((d) => !isEmptyItem(d)));
     setErr(null);
-    setRushOverride(recalcDefaults.rush);
+    setRushOverride('saved');
+    return () => clearTimeout(autoPriceTimer.current);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quote.id, quote.items]);
 
@@ -313,27 +340,27 @@ export default function QuoteItemsEditor({
     const d = draftsRef.current[i] ?? drafts[i];
     if (!d) return;
     const sizes = d.sizes.filter((s) => s.quantity > 0);
-    if (sizes.length === 0) {
-      setErr('Add sizes before recalculating');
+    const basis = d.recalc === undefined ? genericLine : d.recalc;
+    if (!basis || d.item_type === 'fee' || !draftQuantity(d)) return;
+    const productSsId = d.product_id ? productMeta[d.product_id]?.ssId || basis.productSsId : basis.productSsId;
+    if (d.product_id && !productSsId) {
+      setErr('Wait for the catalog match or enter the price manually.');
       return;
     }
-    const numLocations = Math.max(1, d.print_areas.length);
+    const numLocations = Math.max(1, d.print_areas.length || basis.numLocations);
     setRecalcingIdx(i);
     setErr(null);
     try {
       const r = await calculateInstantPrice({
-        sizes,
-        garmentName: recalcDefaults.garmentName,
-        qualityTier: recalcDefaults.qualityTier,
-        methodName: recalcDefaults.methodName,
-        colorsPerLocation: recalcDefaults.colorsPerLocation,
-        rush: rushOverride,
-        numLocations,
+        ...basis, productSsId, numLocations, color: d.color,
+        sizes: sizes.length ? sizes : [{ size: '', quantity: draftQuantity(d) }],
+        ...(rushOverride === 'saved' ? {} : { speed: rushOverride }),
       });
-      updateDraft(i, {
-        unit_price: String(r.per_shirt),
-        line_total: String(r.total),
-      });
+      // A response for a removed or subsequently edited row must not
+      // overwrite the price of the current row.
+      setDrafts(prev => prev.map((line, idx) => idx === i && line === d
+        ? { ...line, unit_price: String(r.per_shirt), line_total: String(r.total) }
+        : line));
     } catch (e) {
       setErr((e as Error).message || 'Recalculate failed');
     } finally {
@@ -345,7 +372,9 @@ export default function QuoteItemsEditor({
     setDrafts((prev) => prev.map((d, idx) => {
       if (idx !== i) return d;
       const has = d.print_areas.includes(area);
-      return { ...d, print_areas: has
+      return { ...d,
+        recalc: d.recalc ? { ...d.recalc, numLocations: 1 } : d.recalc,
+        print_areas: has
         ? d.print_areas.filter((a) => a !== area)
         : [...d.print_areas, area] };
     }));
@@ -357,6 +386,7 @@ export default function QuoteItemsEditor({
     try {
       const payload: QuoteItem[] = drafts.map((d) => ({
         product_id:   d.product_id,
+        design_url:   d.design_url,
         product_name: d.product_name.trim() || null,
         color:        d.color.trim() || null,
         sizes:        d.sizes,
@@ -384,16 +414,14 @@ export default function QuoteItemsEditor({
       </div>
 
       <label className="flex items-center gap-2 mb-3 px-3 py-2 bg-orange-50 border border-orange-200 rounded-lg cursor-pointer">
-        <input
-          type="checkbox"
-          checked={rushOverride}
-          onChange={(e) => setRushOverride(e.target.checked)}
-          className="w-4 h-4 rounded border-orange-300 text-orange-600 focus:ring-orange-400"
-        />
-        <span className="text-sm text-gray-800">
-          <span className="font-semibold text-orange-700">Rush job</span>
-          <span className="text-gray-600"> — applied on every Recalculate (1–2 day turnaround, +100%)</span>
-        </span>
+        <span className="text-sm font-semibold text-orange-800">Recalculate using</span>
+        <select className="rounded border border-orange-200 bg-white px-2 py-1 text-sm"
+          value={rushOverride} onChange={(e) => setRushOverride(e.target.value as typeof rushOverride)}>
+          <option value="saved">Saved turnaround per line</option>
+          <option value="standard">Standard</option>
+          <option value="rush">Next day</option>
+          <option value="hot_rush">Same day</option>
+        </select>
       </label>
 
       {drafts.length === 0 && (
@@ -438,6 +466,7 @@ export default function QuoteItemsEditor({
                     productName={d.product_name}
                     onPick={(p, color) => updateDraft(i, {
                       product_id: Number(p.id),
+                      recalc: d.recalc ? { ...d.recalc, productSsId: undefined } : d.recalc,
                       product_name: p.name,
                       // Only overwrite the line's color when the browser
                       // actually produced one — the typeahead passes '' and
@@ -640,13 +669,19 @@ export default function QuoteItemsEditor({
               <button
                 type="button"
                 onClick={() => recalcLine(i)}
-                disabled={recalcingIdx === i || draftQuantity(d) === 0}
+                disabled={recalcingIdx !== null || draftQuantity(d) === 0 || d.recalc === null}
                 className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 disabled:opacity-50 disabled:cursor-not-allowed px-3 py-1.5 rounded-lg"
               >
                 {recalcingIdx === i ? (
                   <><Loader2 className="w-3.5 h-3.5 animate-spin" /> Calculating…</>
                 ) : (
-                  <><Calculator className="w-3.5 h-3.5" /> Recalculate with print formula ({recalcDefaults.methodName} · {recalcDefaults.qualityTier} · {Math.max(1, d.print_areas.length)} location{d.print_areas.length === 1 ? '' : 's'}{rushOverride ? ' · Rush' : ''})</>
+                  d.recalc === null ? 'Manual pricing required' : <>
+                    <Calculator className="w-3.5 h-3.5" /> Recalculate · {(d.recalc ?? genericLine).methodName}
+                    {' · '}{(d.recalc ?? genericLine).qualityTier} {(d.recalc ?? genericLine).garmentName}
+                    {' · '}{d.print_areas.length || d.recalc?.numLocations || 1} location(s)
+                    {d.recalc?.methodName === 'Screen Print' && ` · ${d.recalc.colorsPerLocation} ink(s)`}
+                    {d.recalc?.stitches && ` · ${d.recalc.stitches.toLocaleString()} stitches`}
+                  </>
                 )}
               </button>
             </div>

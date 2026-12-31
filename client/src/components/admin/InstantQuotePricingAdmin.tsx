@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Loader2, Plus, Trash2, Save, RotateCcw } from 'lucide-react';
+import ShopPricingAdmin from './ShopPricingAdmin';
 
 /* Server row shapes mirror server/routes/instantQuote.js admin response.
    NUMERIC fields come back as strings via node-postgres; we keep them as-is
@@ -109,6 +110,20 @@ function ProductPick({ value, onChange }: { value: string | null | undefined; on
 }
 
 export default function InstantQuotePricingAdmin() {
+  return (
+    <div className="mx-auto max-w-6xl space-y-5">
+      <ShopPricingAdmin />
+      <details className="rounded-xl border border-gray-200 bg-white p-4">
+        <summary className="cursor-pointer text-sm font-bold text-gray-800">
+          Advanced settings · legacy instant quotes
+        </summary>
+        <div className="pt-5"><LegacyPricingAdmin /></div>
+      </details>
+    </div>
+  );
+}
+
+function LegacyPricingAdmin() {
   const [data, setData] = useState<Pricing | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -180,9 +195,9 @@ export default function InstantQuotePricingAdmin() {
       {/* HEADER */}
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
-          <h2 className="font-display text-xl font-bold text-gray-900">Instant Quote Pricing</h2>
+          <h2 className="font-display text-xl font-bold text-gray-900">Legacy pricing rules</h2>
           <p className="text-sm text-gray-500 mt-0.5">
-            Drives the live calculator at <code>/instant-quote</code>. Changes save atomically.
+            For products using the original calculator. These settings save separately from shop pricing.
           </p>
         </div>
         <div className="flex items-center gap-2">

@@ -1,10 +1,7 @@
 // Embroidery quote requests — the admin half of the customer path.
 //
-// The flow (Kevin, 2026-10-03): customer uploads art + size + placement +
-// garment preference + quantity, pays the $25 digitization deposit, and a
-// row lands here marked 'paid'. The shop digitizes (the linked
-// embroidery_jobs row carries the DST work), comes back with the stitch
-// count, and this panel sends the quote.
+// The work queue includes estimate requests, supplied stitch files and
+// requests with a recorded payment. New rates only apply to new work.
 //
 // The quote form itself lives in EmbroideryQuoteForm.tsx — shared with the
 // Quotes workflow, which embeds the same form in the quote detail drawer.
@@ -12,6 +9,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Loader2, ExternalLink, FileText } from 'lucide-react';
 import { fetchEmbroideryRequests } from '@/lib/api';
+import { digitizationCents, useShopPricingMenu } from '@/lib/useShopPricingMenu';
 import {
   EmbroideryQuoteForm,
   EMBROIDERY_STATUS_STYLES,
@@ -19,6 +17,7 @@ import {
 } from './EmbroideryQuoteForm';
 
 export default function EmbroideryRequestsPanel() {
+  const digitizing = digitizationCents(useShopPricingMenu());
   const [statusFilter, setStatusFilter] = useState<'all' | 'paid' | 'quoted' | 'awaiting_payment'>('paid');
   const q = useQuery({
     queryKey: ['embroidery-requests', statusFilter],
@@ -31,17 +30,20 @@ export default function EmbroideryRequestsPanel() {
         <h3 className="text-sm font-semibold">Quote Requests</h3>
         <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
           className="ml-auto rounded border border-gray-300 px-2 py-1 text-xs" aria-label="Filter requests by status">
-          <option value="paid">Paid — needs quote</option>
+          <option value="paid">Needs quote</option>
           <option value="quoted">Quoted</option>
           <option value="awaiting_payment">Awaiting payment</option>
           <option value="all">All</option>
         </select>
       </div>
 
+      {digitizing != null && (
+        <p className="text-sm text-gray-600">Current digitizing rate · {embroideryMoney(digitizing)} per new design</p>
+      )}
       {q.isPending && <Loader2 className="h-5 w-5 animate-spin text-gray-400" aria-hidden />}
       {q.isError && <p className="text-sm text-red-600">{(q.error as Error).message}</p>}
       {q.data?.length === 0 && (
-        <p className="text-sm text-gray-500">Nothing here — paid requests appear when the $25 digitization clears.</p>
+        <p className="text-sm text-gray-500">No embroidery requests match this filter.</p>
       )}
 
       <ul className="space-y-3">
