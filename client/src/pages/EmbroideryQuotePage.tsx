@@ -16,6 +16,8 @@
 // and logo, display font, orange accents — this is a front-door page, not an
 // internal form.
 import { useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { embroideryEstimate, embroideryNotes, turnaroundLabels, validStitchEstimate } from '@/lib/embroideryEstimate';
 import Seo from '@/components/Seo';
 import { digitizationCents, useShopPricingMenu } from '@/lib/useShopPricingMenu';
 import { Loader2, Search, Upload, Check, AlertTriangle, X, Plus } from 'lucide-react';
@@ -122,8 +124,12 @@ export default function EmbroideryQuotePage() {
   const [editingContact, setEditingContact] = useState(
     !(prefill.name.trim() && /\S+@\S+\.\S+/.test(prefill.email)),
   );
-  const [garmentMode, setGarmentMode] = useState<'tsb' | 'own' | null>(null);
-  const [items, setItems] = useState<GarmentItem[]>([]);
+  const [params] = useSearchParams();
+  const [estimate] = useState(() => embroideryEstimate(params));
+  const [speed, setSpeed] = useState<keyof typeof turnaroundLabels>(estimate?.speed ?? 'standard');
+  const [stitches, setStitches] = useState(estimate?.stitches ?? '');
+  const [garmentMode, setGarmentMode] = useState<'tsb' | 'own' | null>(estimate?.garmentMode ?? null);
+  const [items, setItems] = useState<GarmentItem[]>(() => estimate ? [{ ...newItem(), ...estimate.item }] : []);
   const [notes, setNotes] = useState('');
 
   // Catalog picker. Every match is reachable (Kevin, 2026-10-03: "allow the
@@ -215,6 +221,7 @@ export default function EmbroideryQuotePage() {
   const removeItem = (i: number) => setItems((prev) => prev.filter((_, j) => j !== i));
 
   const pickMode = (mode: 'tsb' | 'own') => {
+    if (mode === garmentMode) return;
     setGarmentMode(mode);
     // Own-garment requests are one placement block; from-us starts empty
     // until a product is picked.
@@ -226,7 +233,7 @@ export default function EmbroideryQuotePage() {
   const [designs, setDesigns] = useState<Array<{ fileName: string; base64: string }>>([]);
 
   // A customer-supplied stitch file skips the digitizing charge.
-  const [artMode, setArtMode] = useState<'image' | 'stitch'>('image');
+  const [artMode, setArtMode] = useState<'image' | 'stitch'>(estimate?.artMode ?? 'image');
   const stitchRef = useRef<HTMLInputElement>(null);
   const [stitchFileName, setStitchFileName] = useState('');
   const [stitchFileBase64, setStitchFileBase64] = useState('');
@@ -271,8 +278,9 @@ export default function EmbroideryQuotePage() {
     && (it.availableColors.length === 0 || it.color));
 
   const artReady = artMode === 'stitch' ? !!stitchFileBase64 : designs.length > 0;
+  const stitchesValid = !stitches || validStitchEstimate(stitches);
   const canSubmit =
-    name.trim() && /\S+@\S+\.\S+/.test(email) && artReady && garmentMode && itemsValid;
+    name.trim() && /\S+@\S+\.\S+/.test(email) && artReady && garmentMode && itemsValid && stitchesValid;
 
   const submit = async () => {
     if (!canSubmit || submitting) return;
@@ -284,7 +292,7 @@ export default function EmbroideryQuotePage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: name.trim(), email: email.trim(), phone: phone.trim() || undefined,
-          designs: designs.length > 0
+          designs: artMode === 'image' && designs.length > 0
             ? designs.map((d) => ({ imageBase64: d.base64, filename: d.fileName }))
             : undefined,
           stitchFileBase64: artMode === 'stitch' ? stitchFileBase64 : undefined,
@@ -306,7 +314,7 @@ export default function EmbroideryQuotePage() {
               quantity: itemQty(it),
             };
           }),
-          notes: notes.trim() || undefined,
+          notes: estimate ? embroideryNotes(notes, speed, stitches) : notes.trim() || undefined,
         }),
       });
       const data = await res.json();
@@ -356,6 +364,26 @@ export default function EmbroideryQuotePage() {
         </div>
 
         <div className="space-y-6 sm:rounded-3xl sm:border sm:border-orange-100 sm:bg-white sm:p-8 sm:shadow-2xl">
+          {estimate && (
+            <section className="rounded-xl border border-orange-200 bg-orange-50 p-4">
+              <h2 className={labelCls}>Your pricing request</h2>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="text-sm">Requested turnaround
+                  <select className={inputCls} value={speed}
+                    onChange={e => setSpeed(e.target.value as keyof typeof turnaroundLabels)}>
+                    {Object.entries(turnaroundLabels).map(([key, label]) =>
+                      <option key={key} value={key}>{label}</option>)}
+                  </select>
+                </label>
+                <label className="text-sm">Estimated stitches per logo
+                  <input className={inputCls} type="number" min={1} max={500000} step={1}
+                    value={stitches} onChange={e => setStitches(e.target.value)} placeholder="Ask the shop" />
+                </label>
+              </div>
+              {!stitchesValid && <p role="alert" className="text-sm text-red-700">Enter 1–500,000 whole stitches or leave blank.</p>}
+              <p className="mt-2 text-xs text-gray-700">Review your garments below. We’ll confirm availability and final pricing after checking your artwork.</p>
+            </section>
+          )}
           {/* Artwork — image to digitize, or an already-digitized stitch file */}
           <section>
             <label className={labelCls}>1. Your artwork</label>
@@ -478,6 +506,11 @@ export default function EmbroideryQuotePage() {
             {/* Catalog picker — tsb mode */}
             {garmentMode === 'tsb' && (
               <div className="mt-3">
+                {items.some(it => it.productId === null) && (
+                  <p className="mb-2 text-sm text-gray-600">
+                    Your stock garment is included below. Add colors and sizes in the notes, or remove it before choosing a replacement.
+                  </p>
+                )}
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" aria-hidden />
                   <input

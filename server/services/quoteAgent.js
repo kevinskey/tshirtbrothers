@@ -20,7 +20,8 @@
 
 import OpenAI from 'openai';
 import pool from '../db.js';
-import { computeQuote, loadPricingTables } from '../routes/instantQuote.js';
+import { shopDate, shopRushDays } from '../lib/quoteCalendar.js';
+import { computeQuote, isShopMethod, loadPricingTables } from '../routes/instantQuote.js';
 import { compareToMarket, marketPositionSummary, SURVEY_ONLY } from './competitorBenchmarks.js';
 import { sendQuoteAgentDigest } from './email.js';
 
@@ -107,7 +108,7 @@ function systemPrompt(options, today = new Date()) {
   // 2025-11-20 — both in the past, which then clamped rushDaysFor() to the
   // full ladder and tripped the SAME-DAY 75% premium. One DTF shirt priced
   // at $45.33 instead of about $26.
-  return `Today is ${today.toISOString().slice(0, 10)}. Resolve every relative date ("Friday", "next week", "Dec 31") against that date, and never return a date in the past.
+  return `Today in Georgia (Eastern time) is ${shopDate(today)}. Resolve every relative date ("Friday", "next week", "Dec 31") against that date, and never return a date in the past.
 
 You read email sent to a custom apparel shop (T-Shirt Brothers, Fairburn GA) and extract what was requested. You do NOT price anything and you do NOT decide whether the shop will take the job.
 
@@ -310,48 +311,34 @@ const DEFAULTS = {
   colors_per_location: 1,
 };
 
-/**
- * How many days EARLIER than our standard turnaround the customer needs it —
- * what the engine charges rush against.
- *
- * This used to be hardcoded to 0, so EVERY drafted quote was priced as a
- * non-rush job even when the email named a date. On the first production
- * sweep that produced a draft $20.72 BELOW a quote we had already sent the
- * same customer (the original carried a 2-day rush), which is the worst
- * possible direction for the error to go: approving it would have undercut
- * our own live quote.
- *
- * Calendar days, matching how the /quote wizard counts them.
- */
-/**
- * A deadline already in the past is far more often a misread than a real
- * request. Clamping it to the full ladder silently applies the same-day
- * premium — the most expensive possible reading of a parsing error — so
- * anything past due is treated as UNKNOWN and sent to a human instead.
- */
-export function deadlineIsSuspect(neededBy, now = new Date()) {
+// Reject impossible dates too: JavaScript normalizes February 30 to March.
+function validDeadline(neededBy) {
   if (!neededBy) return false;
   const due = new Date(`${neededBy}T00:00:00Z`);
-  if (Number.isNaN(due.getTime())) return false;
-  return due.getTime() < now.getTime() - 86_400_000;
+  return Number.isFinite(due.getTime()) && due.toISOString().slice(0,10) === neededBy;
 }
 
-export function rushDaysFor(neededBy, tables, now = new Date()) {
-  if (!neededBy) return 0;
-  const due = new Date(`${neededBy}T00:00:00Z`);
-  if (Number.isNaN(due.getTime())) return 0;
-  // Past due => don't price it at all; see deadlineIsSuspect.
-  if (deadlineIsSuspect(neededBy, now)) return 0;
+// A past deadline is usually a misread. Flag it for review instead of
+// charging the same-day premium on an impossible order.
+export function deadlineIsSuspect(neededBy, now = new Date()) {
+  return validDeadline(neededBy) && neededBy < shopDate(now);
+}
+
+export function rushDaysFor(neededBy, tables, now = new Date(), method) {
+  if (!validDeadline(neededBy)) return 0;
+  const today = shopDate(now);
+  if (neededBy < today) return 0;
   const standard = Number(tables.settings?.standard_turnaround) || 10;
-  const daysOut = Math.ceil((due.getTime() - now.getTime()) / 86_400_000);
-  return Math.max(0, Math.min(standard, standard - daysOut));
+  if (tables.shopPricing && isShopMethod(method)) return shopRushDays(today, neededBy, standard);
+  // Legacy methods such as DTG keep their per-calendar-day surcharge.
+  const daysOut = (Date.parse(neededBy) - Date.parse(today)) / 86_400_000;
+  return Math.max(0, standard - daysOut);
 }
 
 export async function priceRequest(parsed, tables, now = new Date()) {
   const assumptions = [];
   const lines = [];
   const pooled = parsed.items.reduce((n, it) => n + (it.quantity || 0), 0);
-  const rushDays = rushDaysFor(parsed.needed_by, tables, now);
   if (deadlineIsSuspect(parsed.needed_by, now)) {
     assumptions.push(
       `The deadline reads as ${parsed.needed_by}, which is in the past — almost certainly a misread date. `
@@ -383,6 +370,7 @@ export async function priceRequest(parsed, tables, now = new Date()) {
     }
 
     try {
+      const rushDays = rushDaysFor(parsed.needed_by, tables, now, method);
       const result = computeQuote({
         garmentName: garment,
         qualityTier: tier,
@@ -395,7 +383,7 @@ export async function priceRequest(parsed, tables, now = new Date()) {
         ...(it.sizes?.length ? { sizes: it.sizes } : { quantity: it.quantity }),
         // Pool the discount across lines, same as a multi-line web quote.
         discountQuantity: pooled,
-        rushDays,
+        rushDays, rush: rushDays > 0,
       }, tables);
       lines.push({
         description: it.description,

@@ -1,3 +1,4 @@
+import { attachCheckout, retireCheckout } from '../lib/embroideryCheckout.js';
 import express, { Router } from 'express';
 import crypto from 'crypto';
 import Stripe from 'stripe';
@@ -503,7 +504,7 @@ router.get('/embroidery/requests/by-quote/:quoteId', authenticate, adminOnly, as
 // digitizing work; estimates are trued up and upcharges communicated).
 router.get('/embroidery/requests/:id/accept', async (req, res, next) => {
   try {
-    const { rows } = await pool.query('SELECT * FROM embroidery_requests WHERE id = $1', [req.params.id]);
+    const { rows } = await pool.query('SELECT *, xmin::text AS row_version FROM embroidery_requests WHERE id = $1', [req.params.id]);
     const r = rows[0];
     if (!r || String(req.query.t || '') !== r.access_token) return res.status(404).send('Not found');
     const domain = process.env.DOMAIN || 'https://tshirtbrothers.com';
@@ -528,6 +529,17 @@ router.get('/embroidery/requests/:id/accept', async (req, res, next) => {
     const depositCents = Math.max(0, digiDueCents)
       + Math.round(Math.max(0, Number(r.quote_cents) - Math.max(0, digiDueCents)) / 2);
     const stripe = getStripe();
+    if (r.stripe_session_id) {
+      const previous = await stripe.checkout.sessions.retrieve(r.stripe_session_id);
+      if (previous.status === 'open' && previous.metadata?.embroideryDeposit === '1'
+          && previous.amount_total === depositCents && previous.url) {
+        return res.redirect(303, previous.url);
+      }
+      if (previous.status !== 'expired' &&
+          !(previous.status === 'complete' && r.digitization_paid_at && previous.metadata?.embroideryDeposit !== '1')) {
+        return res.status(409).send('This payment is being reviewed. Please refresh your quote before paying.');
+      }
+    }
     const session = await stripe.checkout.sessions.create({
       mode: 'payment',
       payment_method_types: ['card'],
@@ -551,10 +563,8 @@ router.get('/embroidery/requests/:id/accept', async (req, res, next) => {
       success_url: `${domain}/embroidery/thanks/${r.id}?t=${r.access_token}`,
       cancel_url: `${domain}/embroidery`,
     });
-    await pool.query(
-      'UPDATE embroidery_requests SET deposit_cents = $1, stripe_session_id = $2, updated_at = NOW() WHERE id = $3',
-      [depositCents, session.id, r.id]
-    );
+    if (!await attachCheckout(pool, stripe.checkout.sessions, r, session, depositCents))
+      return res.status(409).send('Your quote changed. Please reopen your quote before paying.');
     res.redirect(303, session.url);
   } catch (err) { next(err); }
 });
@@ -567,7 +577,7 @@ router.get('/embroidery/requests/:id/accept', async (req, res, next) => {
 // digitization_paid_at exactly the same way.
 router.post('/embroidery/requests/:id/payment-link', authenticate, adminOnly, async (req, res, next) => {
   try {
-    const { rows } = await pool.query('SELECT * FROM embroidery_requests WHERE id = $1', [req.params.id]);
+    const { rows } = await pool.query('SELECT *, xmin::text AS row_version FROM embroidery_requests WHERE id = $1', [req.params.id]);
     if (rows.length === 0) return res.status(404).json({ error: 'Not found' });
     const r = rows[0];
     if (r.digitization_paid_at) return res.status(409).json({ error: 'Digitization is already paid' });
@@ -579,6 +589,8 @@ router.post('/embroidery/requests/:id/payment-link', authenticate, adminOnly, as
     const designCount = Math.max(Number(r.design_count) || 1, 1);
     const domain = process.env.DOMAIN || 'https://tshirtbrothers.com';
     const stripe = getStripe();
+    if (!await retireCheckout(stripe.checkout.sessions, r))
+      return res.status(409).json({error:'Payment is being processed. Reload the request.'});
     const session = await stripe.checkout.sessions.create({
       mode: 'payment',
       payment_method_types: ['card'],
@@ -603,10 +615,8 @@ router.post('/embroidery/requests/:id/payment-link', authenticate, adminOnly, as
       success_url: `${domain}/embroidery/thanks/${r.id}?t=${r.access_token}`,
       cancel_url: `${domain}/embroidery`,
     });
-    await pool.query(
-      'UPDATE embroidery_requests SET stripe_session_id = $1, updated_at = NOW() WHERE id = $2',
-      [session.id, r.id]
-    );
+    if (!await attachCheckout(pool, stripe.checkout.sessions, r, session))
+      return res.status(409).json({error:'This request changed. Reload before creating another payment link.'});
     res.json({ url: session.url, amountCents: fee * designCount });
   } catch (err) { next(err); }
 });
@@ -614,7 +624,9 @@ router.post('/embroidery/requests/:id/payment-link', authenticate, adminOnly, as
 // POST /embroidery/requests/:id/quote — preview and send use the same active price list.
 router.post('/embroidery/requests/:id/quote', authenticate, adminOnly, async (req, res, next) => {
   try {
-    const { rows } = await pool.query('SELECT * FROM embroidery_requests WHERE id = $1', [req.params.id]);
+    // Compare PostgreSQL's row version on save. A payment webhook or another
+    // quote can change this row while we load prices and calculate the credit.
+    const { rows } = await pool.query('SELECT *, xmin::text AS row_version FROM embroidery_requests WHERE id = $1', [req.params.id]);
     if (rows.length === 0) return res.status(404).json({ error: 'Not found' });
     const r = rows[0];
     const shopService = req.body.shopService || 'stitch';
@@ -640,9 +652,19 @@ router.post('/embroidery/requests/:id/quote', authenticate, adminOnly, async (re
           estimated: !!d.estimated,
         }))
       : undefined;
-    if (!req.body.dryRun && r.garment_mode === 'tsb' && shopService === 'stitch' &&
-        (garments?.length ? garments.some(g=>!(g.centsPerPiece>0)) : !garmentPerPiece))
-      return res.status(400).json({error:'Price each garment before sending.'});
+    if (!req.body.dryRun && r.garment_mode === 'tsb' && shopService === 'stitch') {
+      // Incomplete previews are useful while entering costs. A final quote
+      // must include the shop's actual cost for every separately priced blank.
+      const positiveCents = n => Number.isSafeInteger(n) && n > 0;
+      const complete = garments?.length
+        ? garments.every(g => positiveCents(g?.centsPerPiece) && positiveCents(g?.costCentsPerPiece))
+        : positiveCents(garmentPerPiece) && positiveCents(req.body.garmentCostCentsPerPiece);
+      if (!complete) return res.status(400).json({error:'Enter a positive cost and selling price for each garment before sending.'});
+      if (garments?.length && (garments.some(g => !Number.isSafeInteger(g.quantity) || g.quantity < 1) ||
+          garments.reduce((sum, g) => sum + g.quantity, 0) !== Number(req.body.quantity ?? r.quantity ?? 1))) {
+        return res.status(400).json({error:'The separately priced garment quantities must add up to the quote quantity.'});
+      }
+    }
     const priced = priceShopEmbroidery(await loadPricing(), {
       shopService,
       garmentCostCentsPerPiece: req.body.garmentCostCentsPerPiece,
@@ -670,20 +692,27 @@ router.post('/embroidery/requests/:id/quote', authenticate, adminOnly, async (re
     if (req.body.previewCents != null && req.body.previewCents !== priced.totalCents)
       return res.status(409).json({error:'Prices changed. Reload and check the new estimate before emailing.'});
 
+    if (r.stripe_session_id && !await retireCheckout(getStripe().checkout.sessions, r))
+      return res.status(409).json({error:'Payment is being processed. Reload before sending a revised quote.'});
+
     // Multiple products = multiple garment lines; sum them all.
     const garmentTotal = priced.lines.filter((l) => l.key === 'garment').reduce((t, l) => t + l.retailCents, 0);
     const updated = await pool.query(
       `UPDATE embroidery_requests SET
          stitch_count = $1, quantity = $2, garment_cents = $3, rush = $4,
          cost_cents = $5, price_breakdown = $6, quote_cents = $7,
+         stripe_session_id = NULL, deposit_cents = NULL,
          status = 'quoted', quoted_at = NOW(), updated_at = NOW()
-       WHERE id = $8
+       WHERE id = $8 AND deposit_paid_at IS NULL AND xmin::text = $9
        RETURNING *`,
       [designsIn ? designsIn.reduce((t, d) => t + d.stitchCount, 0) : Number(req.body.stitchCount),
        Number(req.body.quantity ?? r.quantity ?? 1),
        garmentTotal, req.body.rush || 'standard',
-       priced.costCents, JSON.stringify(priced.lines), priced.totalCents, req.params.id]
+       priced.costCents, JSON.stringify(priced.lines), priced.totalCents, req.params.id, r.row_version]
     );
+    if (!updated.rows.length) {
+      return res.status(409).json({error:'The request or its payment changed. Reload and review the quote before sending.'});
+    }
 
     // Email is the reply channel; a failed send should not lose the saved
     // quote, so it is fire-and-logged rather than awaited into the response.

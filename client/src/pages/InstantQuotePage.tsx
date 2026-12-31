@@ -1,3 +1,4 @@
+import { shopDate, nextBusinessDay, shopRushDays } from '../../../server/lib/quoteCalendar.js';
 import { useEffect, useMemo, useState } from 'react';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { Link, useLocation } from 'react-router-dom';
@@ -332,10 +333,6 @@ function itemFromSearch(search: string): ItemDraft {
   return item;
 }
 
-function shopDate(): string {
-  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York' }).format(new Date());
-}
-
 export default function InstantQuotePage() {
   useEffect(() => { logActivityOnce('quote_calculator_open'); }, []);
   // The pricing page passes product choices only. Amounts are always
@@ -498,7 +495,7 @@ export default function InstantQuotePage() {
   const [dateNeeded, setDateNeeded] = useState(() => {
     const speed = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('speed');
     if (speed === 'hot_rush') return shopDate();
-    if (speed === 'rush') return new Date(Date.parse(shopDate()) + 86_400_000).toISOString().slice(0, 10);
+    if (speed === 'rush') return nextBusinessDay(shopDate());
     return '';
   });
 
@@ -577,13 +574,13 @@ export default function InstantQuotePage() {
   // the customer picks a date, never a "rush vs standard" jargon choice.
   const standardDays = options?.settings.standard_turnaround ?? 10;
   const shopToday = shopDate();
-  const daysUntilNeeded = useMemo(() => {
-    if (!dateNeeded) return null;
-    return (Date.parse(dateNeeded) - Date.parse(shopToday)) / 86_400_000;
-  }, [dateNeeded, shopToday]);
-  const rushNeeded = daysUntilNeeded !== null && (daysUntilNeeded <= 1 ||
-    (items.some((item) => item.kind === 'catalog' && item.inputs.methodName === 'DTG') && daysUntilNeeded < standardDays));
-  const rushDaysEarly = daysUntilNeeded !== null ? Math.max(0, standardDays - daysUntilNeeded) : 0;
+  const shopDays = shopRushDays(shopToday, dateNeeded, standardDays);
+  // DTG retains its graduated calendar-day pricing. Each line is repriced
+  // from dateNeeded by the server, including orders with both methods.
+  const dtgDays = dateNeeded && items.some(item => item.kind === 'catalog' && item.inputs.methodName === 'DTG')
+    ? Math.max(0, standardDays - (Date.parse(dateNeeded) - Date.parse(shopToday)) / 86_400_000) : 0;
+  const rushDaysEarly = Math.max(shopDays, dtgDays);
+  const rushNeeded = rushDaysEarly > 0;
   useEffect(() => {
     const days = rushNeeded ? rushDaysEarly : 0;
     setItems((prev) => prev.some((it) => it.inputs.rush !== rushNeeded || (it.inputs.rushDays ?? 0) !== days)

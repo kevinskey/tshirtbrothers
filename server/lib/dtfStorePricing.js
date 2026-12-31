@@ -43,20 +43,27 @@ export async function readSheetSettings(db) {
 // A repeat grid for one design. Leave the builder's 0.1" gap and edge
 // padding. Continuous rows can cross a foot boundary, even for tall art.
 export function estimateSheet(pricing, settings, quantity, width, height, speed) {
+  if (!settings[speed + '_active']) return {error: 'Confirm this turnaround in DTF settings before quoting.'};
+  // Prefer the existing 22″ layout. Only re-pack loose graphics onto the
+  // in-house roll, never a saved sheet or a customer-uploaded layout.
+  const wide = estimateOnRoll(pricing, settings, quantity, width, height, speed, 22);
+  if (!wide.error || !settings.width_12_active) return wide;
+  return estimateOnRoll(pricing, settings, quantity, width, height, speed, 12);
+}
+
+function estimateOnRoll(pricing, settings, quantity, width, height, speed, rollWidth) {
   const gap = 0.1, edge = 0.1;
-  const across = Math.floor((22 - 2 * edge + gap) / (width + gap) + 1e-9);
-  if (across < 1) return { error: 'The graphic is too wide for a 22″ roll with margins. Check the layout manually.' };
+  const across = Math.floor((rollWidth - 2 * edge + gap) / (width + gap) + 1e-9);
+  if (across < 1) return { error: 'This graphic needs a wider roll. Check available widths and margins in the builder.' };
   const rows = Math.ceil(quantity / across);
   const length = 2 * edge + rows * height + (rows - 1) * gap;
   const ft = Math.max(settings.min_ft, Math.ceil(length / 12 - 1e-9));
   if (!sheetLength(settings, ft) || ft > 20) return { error: 'This layout needs a custom sheet quote. Check the length in the builder.' };
-  const cents = sheetTotalCents(pricing, 22, ft, speed);
-  if (cents === null || !settings[speed + '_active']) {
-    return { error: 'Confirm this turnaround and its 22″ price in Shop Pricing and DTF settings before quoting.' };
-  }
+  const cents = sheetTotalCents(pricing, rollWidth, ft, speed);
+  if (cents === null) return {error: 'Confirm roll availability and pricing in Shop Pricing before quoting.'};
   const rowsPerFoot = Math.floor((12 - 2 * edge + gap) / (height + gap) + 1e-9);
   return {
-    graphic_width_in: width, graphic_height_in: height,
+    roll_width_in: rollWidth, graphic_width_in: width, graphic_height_in: height,
     copies_across: across, rows_needed: rows,
     rows_per_foot: rowsPerFoot, copies_per_foot: across * rowsPerFoot,
     feet_needed: ft, pricing_tier: speed, is_rush: speed !== 'standard',

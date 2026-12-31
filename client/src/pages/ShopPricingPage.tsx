@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, CheckCircle2, MapPin } from 'lucide-react';
 import Layout from '@/components/layout/Layout';
+import { embroideryLink } from '@/lib/embroideryEstimate';
 import Seo from '@/components/Seo';
 
 type Product = { id: string; name: string; quantities: number[]; totals: (number | null)[] };
@@ -121,7 +122,7 @@ export default function ShopPricingPage() {
               </div>
               <div className="mt-5 space-y-3">
                 {total != null && (roll || embroidery || ['dtf','screen','poly'].includes(service)) &&
-                  <Link className="flex items-center justify-center gap-2 rounded-lg bg-orange-500 px-4 py-3 font-bold text-gray-950 hover:bg-orange-400" to={roll?'/dtf?width='+service.slice(1)+'&feet='+count+'&tier='+speed:embroidery?'/embroidery':'/quote/classic?method='+encodeURIComponent(screen?'Screen Print':service==='poly'?'Sublimation':'DTF')+'&qty='+count+'&colors='+colors+'&speed='+speed}>
+                  <Link className="flex items-center justify-center gap-2 rounded-lg bg-orange-500 px-4 py-3 font-bold text-gray-950 hover:bg-orange-400" to={roll?'/dtf?width='+service.slice(1)+'&feet='+count+'&tier='+speed:embroidery?embroideryLink(job):'/quote/classic?method='+encodeURIComponent(screen?'Screen Print':service==='poly'?'Sublimation':'DTF')+'&qty='+count+'&colors='+colors+'&speed='+speed}>
                     {roll?'Build a sheet':embroidery?'Send your logo':'Continue with artwork'}<ArrowRight size={18}/></Link>}
                 <a href={email} className="block rounded-lg border border-gray-500 p-3 text-center text-sm font-semibold hover:bg-gray-800">Email this request to the shop</a>
               </div>

@@ -1,3 +1,4 @@
+import { shopDate, shopRushDays } from '../lib/quoteCalendar.js';
 import { priceRhinestoneSelection } from '../services/rhinestoneSelection.js';
 import { DEFAULT_RHINESTONE_SETTINGS } from '../services/rhinestonePricing.js';
 import { Router } from 'express';
@@ -17,6 +18,7 @@ const router = Router();
 // This metadata survives only within the server process, never JSON.
 const productCost = Symbol('catalog wholesale');
 const shopMethods = new Set(['DTF', 'Screen Print', 'Vinyl', 'Embroidery', 'Sublimation']);
+export const isShopMethod = method => shopMethods.has(method);
 
 function getStripe() {
   const key = process.env.STRIPE_SECRET_KEY;
@@ -157,7 +159,7 @@ export function computeQuote(inputs, tables) {
   // allowance, minimums, setup and rush. Never apply the legacy multipliers
   // to these retail prices or pool unrelated decorations to earn discounts.
   const rushDays = Math.max(0, Number(inputs.rushDays) || (rush ? 1 : 0));
-  if (tables.shopPricing && shopMethods.has(methodName)) {
+  if (tables.shopPricing && isShopMethod(methodName)) {
     // Shop rates are flat for today or tomorrow. Legacy DTG keeps its ladder.
     const standardDays = Number(settings.standard_turnaround);
     const shopRushDays = inputs.rushDays == null && rush ? Math.max(1, standardDays - 1)
@@ -335,13 +337,14 @@ export async function canonicalInputs(body, resolve = resolvePickedProductPrice,
   }
   if (inputs.dateNeeded) {
     const date = String(inputs.dateNeeded);
-    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York' }).format(new Date());
+    const today = shopDate();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || date < today) {
       throw new Error('Date needed must be today or later.');
     }
     const daysOut = (Date.parse(date) - Date.parse(today)) / 86_400_000;
-    inputs.rushDays = shopMethods.has(inputs.methodName) && daysOut > 1
-      ? 0 : Math.max(0, Number(standardDays) - daysOut);
+    inputs.rushDays = isShopMethod(inputs.methodName)
+      ? shopRushDays(today, date, Number(standardDays))
+      : Math.max(0, Number(standardDays) - daysOut);
     inputs.rush = inputs.rushDays > 0;
   }
   const id = inputs.productSsId || pickedProduct?.ss_id || inputs.catalog_product?.ss_id;

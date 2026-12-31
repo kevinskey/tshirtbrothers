@@ -1175,7 +1175,7 @@ export default function AdminPage() {
     print_cost?: number;
     menu?: { name: string; total: number; speed: 'standard' | 'rush' | 'hot_rush' };
     gang_sheet_details?: { error: string } | {
-      graphic_width_in: number; graphic_height_in: number; copies_across: number;
+      roll_width_in: number; graphic_width_in: number; graphic_height_in: number; copies_across: number;
       rows_needed: number; feet_needed: number; subtotal: number;
     };
     bulk_tier_prices?: Record<string, number>;
@@ -8193,10 +8193,10 @@ export default function AdminPage() {
                       const sheet = pricingResult.gang_sheet_details;
                       return (
                         <div className="bg-orange-50 rounded-xl p-4 text-xs text-orange-900">
-                          <p className="text-sm font-semibold">Separate 22″ transfer roll · one location</p>
+                          <p className="text-sm font-semibold">Separate transfer roll · one location</p>
                           {'error' in sheet ? <p>{sheet.error}</p> : (
                             <>
-                              <p>{sheet.graphic_width_in}″ × {sheet.graphic_height_in}″ graphic · {sheet.copies_across} across × {sheet.rows_needed} rows</p>
+                              <p>{sheet.roll_width_in}″ roll · {sheet.graphic_width_in}″ × {sheet.graphic_height_in}″ graphic · {sheet.copies_across} across × {sheet.rows_needed} rows</p>
                               <p>{sheet.feet_needed} ft · <strong>${sheet.subtotal.toFixed(2)} retail</strong> before pressing</p>
                             </>
                           )}
@@ -10512,7 +10512,7 @@ export default function AdminPage() {
                           </div>
                         </div>
                         <p className="text-[10px] text-gray-500">
-                          Applies the catalog garment price, one 22″ transfer roll, pressing and setup across all sizes.
+                          Applies the catalog garment price, one transfer roll, pressing and setup across all sizes. Uses 22″ first, then 12″ if available and the artwork fits.
                           The quote below adds artwork, other fees, shipping and tax. Confirm capacity before promising rush.
                         </p>
                         {calcError && (
@@ -10521,7 +10521,7 @@ export default function AdminPage() {
                         {calcBreakdown && (
                           <div className="bg-white border border-gray-200 rounded p-3 text-xs space-y-1">
                             <div className="flex justify-between"><span>Product ({calcBreakdown.breakdown.product.quantity} × ${calcBreakdown.breakdown.product.unit_price.toFixed(2)})</span><span>${calcBreakdown.breakdown.product.subtotal.toFixed(2)}</span></div>
-                            <div className="flex justify-between"><span>22″ roll · {calcBreakdown.breakdown.gang_sheet.feet_needed} ft · ${calcBreakdown.breakdown.gang_sheet.rate_per_foot.toFixed(2)}/ft average</span><span>${calcBreakdown.breakdown.gang_sheet.subtotal.toFixed(2)}</span></div>
+                            <div className="flex justify-between"><span>{calcBreakdown.breakdown.gang_sheet.roll_width_in}″ roll · {calcBreakdown.breakdown.gang_sheet.feet_needed} ft · ${calcBreakdown.breakdown.gang_sheet.rate_per_foot.toFixed(2)}/ft average</span><span>${calcBreakdown.breakdown.gang_sheet.subtotal.toFixed(2)}</span></div>
                             <div className="text-[10px] text-gray-500 italic">{calcBreakdown.breakdown.gang_sheet.copies_across} across × {calcBreakdown.breakdown.gang_sheet.rows_needed} rows</div>
                             <div className="flex justify-between"><span>Pressing</span><span>${calcBreakdown.breakdown.pressing.toFixed(2)}</span></div>
                             <div className="flex justify-between"><span>Setup fee</span><span>${calcBreakdown.breakdown.setup_fee.toFixed(2)}</span></div>

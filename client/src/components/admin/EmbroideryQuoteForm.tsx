@@ -133,7 +133,10 @@ export function EmbroideryQuoteForm({ request }: { request: EmbroideryRequest })
         qty: String(request.quantity || 1),
       };
     }));
-  const [qty, setQty] = useState(String(request.quantity || 1));
+  const [manualQty, setQty] = useState(String(request.quantity || 1));
+  // Catalog item counts come from the request, including its size breakdowns.
+  // Design run quantities are separate because placements can overlap.
+  const qty = multiGarment ? String(reqItems.reduce((sum, it) => sum + it.quantity, 0)) : manualQty;
   const [garment, setGarment] = useState('');
   // Multi-garment: one retail $/pc per catalog item, keyed by index.
   const [itemPrices, setItemPrices] = useState<string[]>(() => reqItems.map(() => ''));
@@ -368,8 +371,8 @@ export function EmbroideryQuoteForm({ request }: { request: EmbroideryRequest })
             className="text-xs font-medium text-orange-600 hover:underline">+ add design</button>
         </div>
         <label className="text-xs font-medium text-gray-700">
-          Garment qty
-          <input type="text" inputMode="numeric" value={qty} onChange={(e) => setQty(e.target.value)}
+          {multiGarment ? 'Garment qty from items' : 'Garment qty'}
+          <input type="text" inputMode="numeric" value={qty} readOnly={multiGarment} onChange={(e) => setQty(e.target.value)}
             className={`${field} w-16`} />
         </label>
         {request.garment_mode === 'tsb' && <label className="text-xs font-medium text-gray-700">

@@ -355,3 +355,29 @@ test('a past-due date is flagged in the assumptions, not priced silently', async
   // (2.95 + 2.75) x 2 = 11.40 — no rush, and nowhere near the same-day price.
   assert.equal(q.total, 11.4);
 });
+
+test('email and web pricing agree through the Eastern DST weekend, including mixed methods', async () => {
+  const { DEFAULT_PRICING } = await import('../lib/shopPricingDefaults.js');
+  const tables = {
+    ...TABLES, shopPricing: DEFAULT_PRICING,
+    printMethods: [...TABLES.printMethods, { ...TABLES.printMethods[1], name: 'DTG' }],
+  };
+  const now = new Date('2026-03-07T02:00:00Z'); // Friday evening in Georgia
+  const items = ['DTF', 'DTG'].map(method => ({
+    quantity: 24, description: 'tees', garment: 'T-shirt', quality_tier: 'Standard',
+    method, num_locations: 1, colors_per_location: 1,
+  }));
+  const quote = needed_by => priceRequest(req({ items, needed_by }), tables, now);
+  const friday = await quote('2026-03-06');
+  assert.equal(friday.lines[0].total, 405.60);
+  assert.equal(friday.assumptions.some(a => /in the past/.test(a)), false);
+  const monday = await quote('2026-03-09');
+  assert.equal(monday.lines[0].total, 374.40);
+  assert.equal(monday.lines[0].turnaround_days, 1);
+  assert.equal(monday.lines[1].breakdown.rush_days, 7);
+  const tuesday = await quote('2026-03-10');
+  assert.equal(tuesday.lines[0].total, 312);
+  assert.equal(tuesday.lines[1].breakdown.rush_days, 6);
+  assert.equal((await quote('2026-03-05')).lines[0].total, 312);
+  assert.equal(rushDaysFor('2026-02-30', tables, new Date('2026-03-02T15:00:00Z'), 'DTF'), 0);
+});

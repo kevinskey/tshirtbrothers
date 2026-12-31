@@ -86,3 +86,34 @@ test('admin embroidery bills one garment, per-design setup and only cleared paym
   assert.equal(run({shopService:'stitch',skipDigitizing:true,garmentCostCentsPerPiece:800,garmentCentsPerPiece:2000}).totalCents,38400);
   assert.equal(run({shopService:'cap',personalizations:[{count:2,sizeInches:'1'}]}).totalCents,40000);
 });
+
+test('final sheet prices retain speed and length ordering after supplier discounts', () => {
+  const config = structuredClone(defaults);
+  const km = config.kolormatrix;
+  km.dtfAvailable = true;
+  km.g22.costs = [6,12.4,12.5];
+  validatePricing(config);
+  const sheet = (speed,quantity = 20) => quote(config,{service:'g22',quantity,speed});
+  const hot = sheet('hot_rush');
+  assert.equal(sheet('rush').totalCents,41698);
+  assert.equal(hot.purchase.discountPct,5);
+  assert.equal(hot.floorCents,39992);
+  assert.equal(hot.totalCents,41698);
+  assert.equal(hot.contributionCents,hot.totalCents-hot.costCents-hot.feeCents);
+  km.g22.available[1] = false;
+  assert.equal(sheet('hot_rush').totalCents,39992);
+  km.g22.available[1] = true;
+  km.g22.costs[1] = null;
+  km.g22.oneFootRush = 50;
+  assert.equal(sheet('rush',2).quoteRequired,true);
+  assert.equal(sheet('hot_rush',2).totalCents,sheet('rush',1).totalCents);
+});
+
+test('glitter is added per piece after the vinyl minimum and before rush', () => {
+  const price = (options={}) => quote(defaults,{service:'name',quantity:1,...options}).totalCents;
+  assert.equal(price(),1000);
+  assert.equal(price({glitter:true}),1500);
+  assert.equal(price({glitter:true,speed:'rush'}),1800);
+  assert.equal(price({quantity:2,glitter:true}),price({quantity:2})+1000);
+  assert.equal(price({standalone:false,glitter:true}),1355);
+});

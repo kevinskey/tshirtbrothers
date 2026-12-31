@@ -402,3 +402,20 @@ test('public preview/options keep costs private and save rejects a stale deposit
   ] });
   assert.equal(review.statusCode, 409);
 });
+
+test('next business day stays rush through a DST weekend in Eastern time', async t => {
+  // Friday evening in Georgia, already Saturday in UTC.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-03-07T02:00:00Z') });
+  const { nextBusinessDay, shopDate } = await import('../lib/quoteCalendar.js');
+  assert.equal(shopDate(), '2026-03-06');
+  assert.equal(nextBusinessDay(shopDate()), '2026-03-09');
+  for (const [dateNeeded, expected] of [
+    ['2026-03-06',405.60], ['2026-03-07',374.40], ['2026-03-08',374.40],
+    ['2026-03-09',374.40], ['2026-03-10',312],
+  ]) {
+    const line = await canonicalInputs({ ...tee, dateNeeded, rush:false }, undefined, 10);
+    assert.equal(computeQuote(line, live).total, expected);
+  }
+  const dtg = await canonicalInputs({...tee, methodName:'DTG', dateNeeded:'2026-03-09'}, undefined, 10);
+  assert.equal(dtg.rushDays, 7);
+});

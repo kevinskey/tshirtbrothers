@@ -409,7 +409,7 @@ Retail rules: next business day +${nextDay}%, same day +${sameDay}%. Rush is inc
 Each additional screen color adds $${screenSetup} setup and $${screenPrint} per item.
 New embroidery digitizing is $${digitize}. Above ${includedStitches} stitches add $${stitchIncrement} per started thousand.
 Additional small DTF placement is $${smallLogo}. Press-only is $${pressOnly} each.
-${sheet ? 'Optional separate 22-inch retail roll estimate, one location: ' + JSON.stringify(sheet) : ''}
+${sheet ? 'Optional separate retail roll estimate, one location: ' + JSON.stringify(sheet) : ''}
 A roll sale is separate from finished apparel. Do not add it to the tee price or treat a retail price as a production cost.
 Consider garment type, blank upgrades, additional placements and art. Flag assumptions and supply estimates only.
 When the menu matches, use it as the minimum. For custom products explain differences. Confirm quotes for 250+.

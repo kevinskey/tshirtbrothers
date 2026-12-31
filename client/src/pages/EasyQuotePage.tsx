@@ -1,3 +1,4 @@
+import { shopDate, shopRushDays } from '../../../server/lib/quoteCalendar.js';
 // Easy Quote — mobile-first card wizard replacing the dense instant-quote
 // form at /quote (the classic form lives on at /quote/classic). One
 // question per card, big touch targets, priced by the same server engine
@@ -414,16 +415,7 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step]);
 
-  // The server picks the rush tier from days earlier than standard.
-  const rushDays = useMemo(() => {
-    if (!needBy || !settings) return 0;
-    // Calendar-day difference against the SHOP's (Eastern) date so
-    // "today" = 0 days out (max rush) regardless of visitor timezone.
-    const today = etNow();
-    today.setHours(0, 0, 0, 0);
-    const days = Math.round((new Date(`${needBy}T00:00:00`).getTime() - today.getTime()) / 86_400_000);
-    return days <= 1 ? Math.max(0, settings.standard_turnaround - days) : 0;
-  }, [needBy, settings]);
+  const rushDays = settings ? shopRushDays(shopDate(), needBy, settings.standard_turnaround) : 0;
   const isRush = rushDays > 0;
 
   // Use one payload builder for the preview and saved quote, including
