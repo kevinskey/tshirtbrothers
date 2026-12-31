@@ -331,7 +331,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     { key: 'christmas-gifts', label: 'Christmas Gifts', icon: Gift },
     { key: 'hero-slides', label: 'Hero Slides', icon: GalleryHorizontal },
     { key: 'pricing',   label: 'AI Pricing',   icon: DollarSign },
-    { key: 'instant-quote-pricing', label: 'Instant Quote Pricing', icon: Calculator },
+    { key: 'instant-quote-pricing', label: 'Shop Pricing', icon: Calculator },
   ]},
   { label: '', items: [
     { key: 'settings',  label: 'Settings',     icon: Settings },
@@ -1173,13 +1173,18 @@ export default function AdminPage() {
     suggested_price?: number;
     garment_cost?: number;
     print_cost?: number;
-    gang_sheet_details?: { design_width_inches?: number; design_height_inches?: number; designs_per_foot?: number; sheet_length_feet?: number; sheet_cost?: number; cost_per_unit?: number };
+    menu?: { name: string; total: number; speed: 'standard' | 'rush' | 'hot_rush' };
+    gang_sheet_details?: { error: string } | {
+      graphic_width_in: number; graphic_height_in: number; copies_across: number;
+      rows_needed: number; feet_needed: number; subtotal: number;
+    };
     bulk_tier_prices?: Record<string, number>;
     profit_margin_percentage?: number;
     confidence_level?: number;
     reasoning?: string;
   } | null>(null);
   const [pricingLoading, setPricingLoading] = useState(false);
+  useEffect(() => setPricingResult(null), [pricingForm]);
 
   // New section state
   const [designSearch, setDesignSearch] = useState('');
@@ -1627,10 +1632,16 @@ export default function AdminPage() {
   const [calcGraphicH, setCalcGraphicH] = useState('12');
   const [calcTier, setCalcTier] = useState<'standard' | 'rush' | 'hotRush'>('standard');
   const [calcSetupFee, setCalcSetupFee] = useState('0');
-  const [calcTaxRate, setCalcTaxRate] = useState('8');
+  const [calcLoading, setCalcLoading] = useState(false);
+  const calcRequest = useRef(0);
   const [calcBreakdown, setCalcBreakdown] = useState<Awaited<ReturnType<typeof import('@/lib/api').calculateQuotePrice>> | null>(null);
   const [calcError, setCalcError] = useState<string | null>(null);
-  const [calcLoading, setCalcLoading] = useState(false);
+  useEffect(() => {
+    calcRequest.current++;
+    setCalcLoading(false);
+    setCalcError(null);
+    setCalcBreakdown(null);
+  }, [priceModalQuote, calcGraphicW, calcGraphicH, calcTier, calcSetupFee]);
   const [sizeMarkups, setSizeMarkups] = useState<Record<string, string>>({});
 
   // Blog state
@@ -3267,13 +3278,20 @@ export default function AdminPage() {
 
   async function handleCalculateFromGangSheet() {
     if (!priceModalQuote) return;
+    const request = ++calcRequest.current;
     setCalcError(null);
+    setCalcBreakdown(null);
     setCalcLoading(true);
     try {
-      // Prefer the first line item's product_id; legacy column otherwise.
-      const firstItem = priceModalQuote.items?.[0];
-      const productId = firstItem?.product_id
+      const garments = priceModalQuote.items?.filter(it => !isFeeItem(it)) ?? [];
+      const productId = garments[0]?.product_id
         ?? Number((priceModalQuote as unknown as { product_id?: number }).product_id || 0);
+      if (!productId || garments.some(it => Number(it.product_id) !== Number(productId))) {
+        throw new Error('Link a single garment product before applying this calculation across sizes.');
+      }
+      if (calcTier !== 'standard' && Number(priceRushFee) > 0) {
+        throw new Error('Rush is included in this sheet price. Clear the separate rush fee first.');
+      }
       const totalQty = Object.values(sizeMapForQuote(priceModalQuote)).reduce((a, b) => a + b, 0);
       const qty = totalQty || Number(priceModalQuote.quantity) || 1;
       const result = await calculateQuotePrice({
@@ -3283,27 +3301,17 @@ export default function AdminPage() {
         graphic_height_in: parseFloat(calcGraphicH) || 0,
         pricing_tier: calcTier,
         setup_fee: parseFloat(calcSetupFee) || 0,
-        design_fee: parseFloat(priceDesignFee) || 0,
-        shipping: parseFloat(priceShipping) || 0,
-        tax_rate: parseFloat(calcTaxRate) || 0,
       });
+      if (request !== calcRequest.current) return;
       setCalcBreakdown(result);
-      // Apply: set every size's per-garment price to total / qty.
-      const perUnit = +(result.total / qty).toFixed(2);
-      setSizeMarkups((prev) => {
-        const next: Record<string, string> = { ...prev };
-        for (const k of Object.keys(next)) next[k] = perUnit.toFixed(2);
-        return next;
-      });
-      // Mirror the calc setup fee into the rush-fee input (that field is the
-      // closest to "additional one-time charges" that currently exists).
-      if (parseFloat(calcSetupFee) > 0 && !parseFloat(priceRushFee)) {
-        setPriceRushFee(calcSetupFee);
-      }
+      // Apply only the garment, film, pressing and setup. The quote form
+      // already handles line fees, artwork, discounts, shipping and tax.
+      const perUnit = Math.ceil(Math.round(result.total * 100) / qty) / 100;
+      setSizeMarkups((prev) => Object.fromEntries(Object.keys(prev).map(k => [k, perUnit.toFixed(2)])));
     } catch (err: any) {
-      setCalcError(err?.message || 'Calculation failed');
+      if (request === calcRequest.current) setCalcError(err?.message || 'Calculation failed');
     } finally {
-      setCalcLoading(false);
+      if (request === calcRequest.current) setCalcLoading(false);
     }
   }
 
@@ -3354,6 +3362,9 @@ export default function AdminPage() {
 
   async function openPriceModal(quote: Quote) {
     setPriceModalQuote(quote);
+    setCalcOpen(false);
+    setCalcSetupFee('0');
+    setCalcTier('standard');
     setPriceItemsOpen(false);
     setPriceBase('');
     setPricePrinting('');
@@ -8026,7 +8037,7 @@ export default function AdminPage() {
             <h2 className="text-xl md:text-2xl font-display font-bold text-gray-900 mb-6">AI Pricing Assistant</h2>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               {/* Input form */}
-              <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
+              <fieldset disabled={pricingLoading} className="min-w-0 bg-white rounded-xl border border-gray-200 p-5 space-y-4">
                 <h3 className="font-semibold text-gray-900">Quote Parameters</h3>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
@@ -8110,13 +8121,13 @@ export default function AdminPage() {
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="text-sm font-medium text-gray-700 block mb-1">Deadline (days)</label>
-                    <input type="number" min={1} value={pricingForm.deadline_days} onChange={e => setPricingForm(p => ({ ...p, deadline_days: Number(e.target.value) || 14 }))} className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-red-500" style={{ fontSize: '16px' }} />
+                    <label className="text-sm font-medium text-gray-700 block mb-1">Days until pickup (0 for today)</label>
+                    <input type="number" min={0} value={pricingForm.deadline_days} onChange={e => setPricingForm(p => ({ ...p, deadline_days: Math.max(0, Number(e.target.value)) }))} className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-red-500" style={{ fontSize: '16px' }} />
                   </div>
                   <div className="flex items-end pb-1">
                     <label className="flex items-center gap-2 cursor-pointer">
                       <input type="checkbox" checked={pricingForm.is_rush} onChange={e => setPricingForm(p => ({ ...p, is_rush: e.target.checked }))} className="w-4 h-4 accent-red-600" />
-                      <span className="text-sm font-medium text-gray-700">Rush Order (+50%)</span>
+                      <span className="text-sm font-medium text-gray-700">Next business day rush</span>
                     </label>
                   </div>
                 </div>
@@ -8133,11 +8144,11 @@ export default function AdminPage() {
                         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
                         body: JSON.stringify(pricingForm),
                       });
-                      if (!res.ok) throw new Error('Failed');
                       const data = await res.json();
+                      if (!res.ok) throw new Error(data.error || 'Pricing suggestion failed. Please try again.');
                       setPricingResult(data);
-                    } catch {
-                      alert('Pricing suggestion failed. Please try again.');
+                    } catch (err) {
+                      alert(err instanceof Error ? err.message : 'Pricing suggestion failed. Please try again.');
                     } finally {
                       setPricingLoading(false);
                     }
@@ -8146,7 +8157,7 @@ export default function AdminPage() {
                 >
                   {pricingLoading ? 'Calculating...' : 'Get AI Price Suggestion'}
                 </button>
-              </div>
+              </fieldset>
 
               {/* Results */}
               <div className="bg-white rounded-xl border border-gray-200 p-5">
@@ -8164,54 +8175,31 @@ export default function AdminPage() {
                   <div className="space-y-5">
                     {/* Suggested price */}
                     <div className="text-center py-4 bg-green-50 rounded-xl">
-                      <p className="text-sm text-green-700 font-medium">Suggested Price Per Unit</p>
+                      <p className="text-sm text-green-700 font-medium">AI estimate per unit</p>
                       <p className="text-4xl font-bold text-green-700 mt-1">${pricingResult.suggested_price?.toFixed(2)}</p>
                       <p className="text-xs text-green-600 mt-1">
                         Total: ${((pricingResult.suggested_price || 0) * pricingForm.quantity).toFixed(2)} for {pricingForm.quantity} units
                       </p>
                     </div>
 
-                    {/* Deterministic DTF gang-sheet cost (only when DTF) */}
-                    {pricingForm.print_method === 'dtf' && (() => {
-                      const sizeMap: Record<string, [number, number]> = {
-                        'left-chest': [4, 4],
-                        'standard': [10, 12],
-                        'oversized': [14, 16],
-                        'full-front': [12, 14],
-                        'full-back': [12, 16],
-                        'sleeve': [3, 10],
-                      };
-                      const [gw, gh] = sizeMap[pricingForm.design_size] || [10, 12];
-                      // Mirror server/binPacking: 22" sheet, 0.25" edge padding, 0.1" spacing
-                      const SHEET_W = 22;
-                      const PAD = 0.25;
-                      const SPACING = 0.1;
-                      const usableW = SHEET_W - 2 * PAD;
-                      const across = Math.max(1, Math.floor((usableW + SPACING) / (gw + SPACING)));
-                      const rowsPerFoot = Math.max(1, Math.floor((12 + SPACING) / (gh + SPACING)));
-                      const perFoot = across * rowsPerFoot;
-                      const feetNeeded = Math.max(1, Math.ceil(pricingForm.quantity / perFoot));
-                      // Determine tier from is_rush + deadline_days
-                      let tier = 'standard';
-                      let rate = 6;
-                      if (pricingForm.deadline_days <= 1) { tier = 'Hot Rush'; rate = 12; }
-                      else if (pricingForm.is_rush || pricingForm.deadline_days <= 3) { tier = 'Rush'; rate = 8; }
-                      else { tier = 'Standard'; rate = 6; }
-                      const totalPrintCost = feetNeeded * rate;
-                      const perUnitPrintCost = totalPrintCost / pricingForm.quantity;
+                    {pricingResult.menu && (
+                      <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 text-sm text-blue-900">
+                        <p className="font-semibold">Shop Pricing · one location</p>
+                        <p>{pricingResult.menu.name} · ${pricingResult.menu.total.toFixed(2)} total</p>
+                        <p className="text-xs">{pricingResult.menu.speed === 'standard' ? 'Standard' : pricingResult.menu.speed === 'rush' ? 'Next business day' : 'Same day'} · Confirm garment upgrades, artwork and capacity.</p>
+                      </div>
+                    )}
+                    {pricingResult.gang_sheet_details && (() => {
+                      const sheet = pricingResult.gang_sheet_details;
                       return (
-                        <div className="bg-blue-50 border border-blue-200 rounded-xl p-4">
-                          <div className="flex items-center justify-between mb-2">
-                            <p className="text-sm font-semibold text-blue-900">DTF Print Cost (deterministic)</p>
-                            <span className="text-[10px] bg-blue-200 text-blue-900 px-2 py-0.5 rounded font-semibold uppercase">KolorMatrix · {tier}</span>
-                          </div>
-                          <div className="text-xs text-blue-800 space-y-0.5">
-                            <div>Graphic: {gw}" × {gh}"</div>
-                            <div>{across} across × {rowsPerFoot} rows/ft = {perFoot} designs/ft</div>
-                            <div>Feet needed: ⌈{pricingForm.quantity} ÷ {perFoot}⌉ = {feetNeeded} ft</div>
-                            <div>Sheet cost: {feetNeeded} ft × ${rate}/ft = <span className="font-bold">${totalPrintCost.toFixed(2)}</span></div>
-                            <div className="pt-1 border-t border-blue-200 mt-1">Per unit print cost: <span className="font-bold">${perUnitPrintCost.toFixed(2)}</span></div>
-                          </div>
+                        <div className="bg-orange-50 rounded-xl p-4 text-xs text-orange-900">
+                          <p className="text-sm font-semibold">Separate 22″ transfer roll · one location</p>
+                          {'error' in sheet ? <p>{sheet.error}</p> : (
+                            <>
+                              <p>{sheet.graphic_width_in}″ × {sheet.graphic_height_in}″ graphic · {sheet.copies_across} across × {sheet.rows_needed} rows</p>
+                              <p>{sheet.feet_needed} ft · <strong>${sheet.subtotal.toFixed(2)} retail</strong> before pressing</p>
+                            </>
+                          )}
                         </div>
                       );
                     })()}
@@ -8232,31 +8220,6 @@ export default function AdminPage() {
                       </div>
                     </div>
 
-                    {/* Gang sheet breakdown (DTF) */}
-                    {pricingResult.gang_sheet_details && pricingResult.gang_sheet_details.designs_per_foot ? (
-                      <div className="bg-orange-50 rounded-lg p-3">
-                        <p className="text-xs font-semibold text-orange-700 mb-2">KolorMatrix Gang Sheet Breakdown</p>
-                        <div className="grid grid-cols-3 gap-2 text-xs">
-                          <div className="text-center">
-                            <p className="text-gray-500">Design Size</p>
-                            <p className="font-bold text-gray-900">{pricingResult.gang_sheet_details.design_width_inches}&quot;x{pricingResult.gang_sheet_details.design_height_inches}&quot;</p>
-                          </div>
-                          <div className="text-center">
-                            <p className="text-gray-500">Per Foot</p>
-                            <p className="font-bold text-gray-900">{pricingResult.gang_sheet_details.designs_per_foot} designs</p>
-                          </div>
-                          <div className="text-center">
-                            <p className="text-gray-500">Sheet Needed</p>
-                            <p className="font-bold text-gray-900">{pricingResult.gang_sheet_details.sheet_length_feet}ft</p>
-                          </div>
-                        </div>
-                        <div className="flex justify-between mt-2 pt-2 border-t border-orange-200 text-xs">
-                          <span className="text-orange-700">Sheet Cost: <strong>${pricingResult.gang_sheet_details.sheet_cost?.toFixed(2)}</strong></span>
-                          <span className="text-orange-700">Per Unit: <strong>${pricingResult.gang_sheet_details.cost_per_unit?.toFixed(2)}</strong></span>
-                        </div>
-                      </div>
-                    ) : null}
-
                     {/* Confidence */}
                     <div className="bg-blue-50 rounded-lg p-2 text-center">
                       <p className="text-xs text-blue-600">AI Confidence: <span className="font-bold">{Math.round((pricingResult.confidence_level || 0) * 100)}%</span></p>
@@ -8265,7 +8228,7 @@ export default function AdminPage() {
                     {/* Bulk tiers */}
                     {pricingResult.bulk_tier_prices && (
                       <div>
-                        <p className="text-sm font-semibold text-gray-700 mb-2">Bulk Pricing Tiers</p>
+                        <p className="text-sm font-semibold text-gray-700 mb-2">AI bulk estimates</p>
                         <div className="grid grid-cols-2 gap-2">
                           {Object.entries(pricingResult.bulk_tier_prices).map(([qty, price]) => (
                             <div key={qty} className="bg-gray-50 rounded-lg p-2 text-center">
@@ -10527,18 +10490,14 @@ export default function AdminPage() {
                           <div>
                             <label className="block text-xs text-gray-500 mb-1">Rush Tier</label>
                             <select value={calcTier} onChange={(e) => setCalcTier(e.target.value as 'standard' | 'rush' | 'hotRush')} className="w-full px-2 py-1.5 text-sm border border-gray-300 rounded">
-                              <option value="standard">Standard ($6/ft)</option>
-                              <option value="rush">Rush ($8/ft)</option>
-                              <option value="hotRush">Hot Rush ($12/ft)</option>
+                              <option value="standard">Standard</option>
+                              <option value="rush">Next business day</option>
+                              <option value="hotRush">Same day</option>
                             </select>
                           </div>
                           <div>
                             <label className="block text-xs text-gray-500 mb-1">Setup Fee ($)</label>
                             <input type="number" step="0.01" min="0" value={calcSetupFee} onChange={(e) => setCalcSetupFee(e.target.value)} className="w-full px-2 py-1.5 text-sm border border-gray-300 rounded" />
-                          </div>
-                          <div>
-                            <label className="block text-xs text-gray-500 mb-1">Tax Rate (%)</label>
-                            <input type="number" step="0.01" min="0" value={calcTaxRate} onChange={(e) => setCalcTaxRate(e.target.value)} className="w-full px-2 py-1.5 text-sm border border-gray-300 rounded" />
                           </div>
                           <div className="flex items-end">
                             <button
@@ -10553,10 +10512,8 @@ export default function AdminPage() {
                           </div>
                         </div>
                         <p className="text-[10px] text-gray-500">
-                          Uses the quote's product (base price + price breaks), gang-sheet feet needed
-                          for {priceModalQuote.quantity} graphics, plus the fees below. Design fee and
-                          shipping pull from the "Additional Fees" fields. Per-garment price is set to
-                          total / quantity.
+                          Applies the catalog garment price, one 22″ transfer roll, pressing and setup across all sizes.
+                          The quote below adds artwork, other fees, shipping and tax. Confirm capacity before promising rush.
                         </p>
                         {calcError && (
                           <div className="bg-red-50 text-red-700 text-xs rounded p-2">{calcError}</div>
@@ -10564,16 +10521,14 @@ export default function AdminPage() {
                         {calcBreakdown && (
                           <div className="bg-white border border-gray-200 rounded p-3 text-xs space-y-1">
                             <div className="flex justify-between"><span>Product ({calcBreakdown.breakdown.product.quantity} × ${calcBreakdown.breakdown.product.unit_price.toFixed(2)})</span><span>${calcBreakdown.breakdown.product.subtotal.toFixed(2)}</span></div>
-                            <div className="flex justify-between"><span>Gang sheet ({calcBreakdown.breakdown.gang_sheet.feet_needed} ft × ${calcBreakdown.breakdown.gang_sheet.rate_per_foot}/ft)</span><span>${calcBreakdown.breakdown.gang_sheet.subtotal.toFixed(2)}</span></div>
-                            <div className="text-[10px] text-gray-500 italic">  {calcBreakdown.breakdown.gang_sheet.copies_across} across × {calcBreakdown.breakdown.gang_sheet.rows_per_foot} per ft = {calcBreakdown.breakdown.gang_sheet.copies_per_foot}/ft</div>
+                            <div className="flex justify-between"><span>22″ roll · {calcBreakdown.breakdown.gang_sheet.feet_needed} ft · ${calcBreakdown.breakdown.gang_sheet.rate_per_foot.toFixed(2)}/ft average</span><span>${calcBreakdown.breakdown.gang_sheet.subtotal.toFixed(2)}</span></div>
+                            <div className="text-[10px] text-gray-500 italic">{calcBreakdown.breakdown.gang_sheet.copies_across} across × {calcBreakdown.breakdown.gang_sheet.rows_needed} rows</div>
+                            <div className="flex justify-between"><span>Pressing</span><span>${calcBreakdown.breakdown.pressing.toFixed(2)}</span></div>
                             <div className="flex justify-between"><span>Setup fee</span><span>${calcBreakdown.breakdown.setup_fee.toFixed(2)}</span></div>
-                            <div className="flex justify-between"><span>Design fee</span><span>${calcBreakdown.breakdown.design_fee.toFixed(2)}</span></div>
-                            <div className="flex justify-between"><span>Tax ({calcBreakdown.breakdown.tax_rate}% on ${calcBreakdown.breakdown.taxable_subtotal.toFixed(2)})</span><span>${calcBreakdown.breakdown.tax.toFixed(2)}</span></div>
-                            <div className="flex justify-between"><span>Shipping</span><span>${calcBreakdown.breakdown.shipping.toFixed(2)}</span></div>
                             <div className="flex justify-between font-bold text-gray-900 pt-1 border-t border-gray-200 mt-1">
-                              <span>Total</span><span>${calcBreakdown.total.toFixed(2)}</span>
+                              <span>Before per-item rounding</span><span>${calcBreakdown.total.toFixed(2)}</span>
                             </div>
-                            <div className="text-[10px] text-gray-500 text-right">Per unit: ${(calcBreakdown.total / calcBreakdown.breakdown.product.quantity).toFixed(2)}</div>
+                            <div className="text-[10px] text-gray-500 text-right">Rounded up to ${(Math.ceil(Math.round(calcBreakdown.total * 100) / calcBreakdown.breakdown.product.quantity) / 100).toFixed(2)} per item</div>
                           </div>
                         )}
                       </div>

@@ -19,7 +19,6 @@ interface GarmentTier {
   id: number;
   name: string;
   quality_tier: 'Standard' | 'Premium' | 'Ultra';
-  base_cost: number;
   image_url: string | null;
   default_ss_id: string | null;
 }

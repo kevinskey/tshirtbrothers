@@ -48,6 +48,7 @@ const subNavEntries: NavEntry[] = [
   { label: 'Ready to Wear', href: 'https://shop.tshirtbrothers.com', highlight: true },
   { label: 'Design Studio', href: '/design' },
   { label: 'Get a Quote', href: '/quote' },
+  { label: 'Pricing', href: '/pricing' },
   { label: 'Catalogue', children: catalogueLinks },
   { label: 'For Business', children: [
     { label: 'Web Stores — Organizations', href: '/webstores' },

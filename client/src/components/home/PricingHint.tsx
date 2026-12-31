@@ -2,8 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { DollarSign, Users, Sparkles } from 'lucide-react';
 
-// Quantity the headline price is quoted at — keep the copy ("groups of N+")
-// in sync with this.
+// Live standard-size quote for one location on a basic tee.
 const HINT_QTY = 24;
 
 export default function PricingHint() {
@@ -43,20 +42,20 @@ export default function PricingHint() {
             <div className="flex items-center gap-2 text-white">
               <DollarSign className="h-5 w-5 text-orange-400" />
               {perShirt !== null ? (
-                <span className="text-sm">Custom tees from <strong className="text-orange-400 text-lg">${perShirt.toFixed(2)}/each</strong> for groups of {HINT_QTY}+</span>
+                <span className="text-sm">{HINT_QTY} standard tees with a full-color front print · <strong className="text-orange-400 text-lg">${perShirt.toFixed(2)} each</strong></span>
               ) : (
-                <span className="text-sm">Group discounts for {HINT_QTY}+ — get an instant price</span>
+                <span className="text-sm">Get an instant group price</span>
               )}
             </div>
             <div className="hidden sm:block w-px h-6 bg-gray-700" />
             <div className="flex items-center gap-2 text-white">
               <Users className="h-5 w-5 text-orange-400" />
-              <span className="text-sm">No minimums</span>
+              <span className="text-sm">DTF from one shirt</span>
             </div>
             <div className="hidden sm:block w-px h-6 bg-gray-700" />
             <div className="flex items-center gap-2 text-white">
               <Sparkles className="h-5 w-5 text-orange-400" />
-              <span className="text-sm">Free design help</span>
+              <span className="text-sm"><Link to="/pricing" className="underline underline-offset-4">See all print prices</Link></span>
             </div>
           </div>
           <Link

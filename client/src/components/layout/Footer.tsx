@@ -34,6 +34,7 @@ const T = {
     quick: [
       { label: 'Design Studio', href: '/design' },
       { label: 'Get a Quote', href: '/quote' },
+      { label: 'Pricing', href: '/pricing' },
       { label: 'Browse Catalog', href: '/shop' },
       { label: 'My Account', href: '/account' },
     ],

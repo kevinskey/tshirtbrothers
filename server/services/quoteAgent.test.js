@@ -281,6 +281,20 @@ test('rush actually reaches the price, and is disclosed as an assumption', async
   assert.ok(rushed.assumptions.some((a) => /rush/i.test(a)), 'the rush must be disclosed');
 });
 
+test('shop deadlines flag a rush charge only if the new price book added one', async () => {
+  const { DEFAULT_PRICING } = await import('../lib/shopPricingDefaults.js');
+  const tables = { ...TABLES, shopPricing: DEFAULT_PRICING };
+  const items = [{ quantity: 24, description: 'tees', garment: 'T-shirt', quality_tier: 'Standard',
+    method: 'DTF', num_locations: 1, colors_per_location: 1 }];
+  const quote = needed_by => priceRequest(req({ items, needed_by }), tables, NOW);
+  const normal = await quote('2027-01-01');
+  const tomorrow = await quote('2026-12-29');
+  assert.equal(normal.total, 312);
+  assert.equal(normal.assumptions.some(a => /rush/i.test(a)), false);
+  assert.equal(tomorrow.total, 374.4);
+  assert.equal(tomorrow.assumptions.some(a => /rush/i.test(a)), true);
+});
+
 test('our own quote email, forwarded back, is recognised', () => {
   assert.ok(referencesExistingQuote({
     subject: 'Fw: Your T-Shirt Brothers quote — $72.52 for 2 t-shirts', body: '',

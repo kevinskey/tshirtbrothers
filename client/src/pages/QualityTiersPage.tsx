@@ -101,12 +101,12 @@ const fixCdn = (u?: string | null) =>
 
 /* ── Live pricing ──────────────────────────────────────────────────────── */
 
-const QTY_OPTIONS = [12, 24, 50, 100, 250];
+const QTY_OPTIONS = [1, 6, 12, 24, 50, 100];
 
 function useTierPrices(qty: number) {
   return useQuery({
     queryKey: ['tier-prices', qty],
-    staleTime: 10 * 60 * 1000,
+    staleTime: 30_000,
     queryFn: async () => {
       const out: Record<string, number> = {};
       await Promise.all(
@@ -594,7 +594,7 @@ export default function QualityTiersPage() {
         <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 text-center">
           <h2 className="font-black text-2xl sm:text-4xl text-white">What would <span className="text-orange-400">your order</span> cost?</h2>
           <p className="mt-2 text-gray-300 text-sm sm:text-base">Per-shirt price with a full-color front print included. Pulled live from our quote engine.</p>
-          <div className="mt-5 inline-flex rounded-full bg-white/10 p-1">
+          <div className="mt-5 inline-flex max-w-full flex-wrap justify-center rounded-2xl bg-white/10 p-1">
             {QTY_OPTIONS.map((q) => (
               <button
                 key={q}
@@ -612,7 +612,7 @@ export default function QualityTiersPage() {
                   {t.brandShort}
                 </p>
                 <p className="mt-1.5 text-white font-black text-xl sm:text-4xl">
-                  {prices?.[t.key] != null ? `$${prices[t.key]!.toFixed(2)}` : '…'}
+                  {prices?.[t.key] != null ? `$${prices[t.key]!.toFixed(2)}` : prices ? 'Review' : '…'}
                 </p>
                 <p className="text-gray-400 text-[10px] sm:text-sm">per shirt · qty {qty}</p>
               </div>

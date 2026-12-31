@@ -4,7 +4,8 @@ import Stripe from 'stripe';
 import pool from '../db.js';
 import { authenticate, adminOnly } from '../middleware/auth.js';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
-import { priceEmbroidery, DIGITIZATION_FEE_CENTS, RUSH_LEVELS } from '../lib/embroideryPricing.js';
+import { priceShopEmbroidery, embroiderySpeeds } from '../lib/shopEmbroidery.js';
+import { loadPricing } from '../services/shopPricing.js';
 import { parseEmbroideryWorksheet, reconcileStitchCount } from '../lib/embroideryWorksheet.js';
 import { getShopClosure } from '../lib/shopStatus.js';
 
@@ -572,6 +573,9 @@ router.post('/embroidery/requests/:id/payment-link', authenticate, adminOnly, as
     if (r.digitization_paid_at) return res.status(409).json({ error: 'Digitization is already paid' });
     if (r.stitch_file_url) return res.status(409).json({ error: 'Customer supplied a stitch file — nothing to collect' });
 
+    if (!['ready_to_quote','awaiting_payment'].includes(r.status) || r.needs_digitizing === false)
+      return res.status(409).json({error:'Use the deposit link in the quote for this request.'});
+    const fee = Math.round((await loadPricing()).rules.digitize * 100);
     const designCount = Math.max(Number(r.design_count) || 1, 1);
     const domain = process.env.DOMAIN || 'https://tshirtbrothers.com';
     const stripe = getStripe();
@@ -583,9 +587,9 @@ router.post('/embroidery/requests/:id/payment-link', authenticate, adminOnly, as
       line_items: [{
         price_data: {
           currency: 'usd',
-          unit_amount: DIGITIZATION_FEE_CENTS,
+          unit_amount: fee,
           product_data: {
-            name: designCount > 1 ? `Embroidery Digitization × ${designCount} — $25 each` : 'Embroidery Digitization — $25',
+            name: designCount > 1 ? `Embroidery Digitization × ${designCount} designs` : 'Embroidery Digitization',
             description: `Request #${r.id} · One-time setup per design: we convert your artwork into stitch files. Your quote follows once they're done.`,
             ...(r.artwork_url ? { images: [r.artwork_url] } : {}),
           },
@@ -603,28 +607,19 @@ router.post('/embroidery/requests/:id/payment-link', authenticate, adminOnly, as
       'UPDATE embroidery_requests SET stripe_session_id = $1, updated_at = NOW() WHERE id = $2',
       [session.id, r.id]
     );
-    res.json({ url: session.url, amountCents: DIGITIZATION_FEE_CENTS * designCount });
+    res.json({ url: session.url, amountCents: fee * designCount });
   } catch (err) { next(err); }
 });
 
-// POST /embroidery/requests/:id/quote — admin. Prices via the Lighthouse
-// engine (lib/embroideryPricing.js): vendor cost x house markup, every
-// surcharge from the sheet, rush multipliers, and the $25 digitization
-// deposit settled against the formula. { dryRun: true } returns the
-// breakdown without saving or emailing — the admin panel previews with it.
+// POST /embroidery/requests/:id/quote — preview and send use the same active price list.
 router.post('/embroidery/requests/:id/quote', authenticate, adminOnly, async (req, res, next) => {
   try {
     const { rows } = await pool.query('SELECT * FROM embroidery_requests WHERE id = $1', [req.params.id]);
     if (rows.length === 0) return res.status(404).json({ error: 'Not found' });
     const r = rows[0];
-    // The gate: no quote goes OUT before digitizing is covered — either the
-    // $25 cleared, or the customer brought their own stitch file and there
-    // is nothing to digitize. Previews (dryRun) are allowed any time so the
-    // admin can prep pricing while payment is pending.
-    // No payment gate on SENDING (Kevin 2026-10-06): the flow is
-    // estimate → quote → customer pays the 50% deposit → THEN digitizing
-    // and sew-out happen. Payment gates the work, not the quote.
-
+    const shopService = req.body.shopService || 'stitch';
+    if (r.garment_mode === 'own' && shopService !== 'stitch') return res.status(400).json({error:'Use embroidery only for customer garments.'});
+    if (r.deposit_paid_at && !req.body.dryRun) return res.status(409).json({error:'This deposit has cleared. Review the existing order before requoting.'});
     const garmentPerPiece = Number(req.body.garmentCentsPerPiece ?? 0);
     if (!Number.isInteger(garmentPerPiece) || garmentPerPiece < 0) {
       return res.status(400).json({ error: 'garmentCentsPerPiece must be a non-negative integer' });
@@ -645,16 +640,21 @@ router.post('/embroidery/requests/:id/quote', authenticate, adminOnly, async (re
           estimated: !!d.estimated,
         }))
       : undefined;
-    const priced = priceEmbroidery({
+    if (!req.body.dryRun && r.garment_mode === 'tsb' && shopService === 'stitch' &&
+        (garments?.length ? garments.some(g=>!(g.centsPerPiece>0)) : !garmentPerPiece))
+      return res.status(400).json({error:'Price each garment before sending.'});
+    const priced = priceShopEmbroidery(await loadPricing(), {
+      shopService,
+      garmentCostCentsPerPiece: req.body.garmentCostCentsPerPiece,
       stitchCount: Number(req.body.stitchCount),
       quantity: Number(req.body.quantity ?? r.quantity ?? 1),
       designs: designsIn,
       // Only credit money that actually cleared: before payment the quote
       // shows the full digitizing charge; after, the paid credit offsets it.
-      depositCents: r.digitization_paid_at
-        ? DIGITIZATION_FEE_CENTS * Math.max(Number(r.design_count) || 1, 1)
-        : 0,
-      skipDigitizing: !!r.stitch_file_url,
+      // Only pre-migration standalone payments used the old fixed fee.
+      depositCents: r.digitization_paid_cents ?? (r.digitization_paid_at && !r.deposit_paid_at
+        ? 2500 * Math.max(Number(r.design_count) || 1, 1) : 0),
+      skipDigitizing: !!r.stitch_file_url || r.needs_digitizing === false || (req.body.repeatLogo === true && !r.digitization_paid_at),
       garments,
       garmentCentsPerPiece: garmentPerPiece,
       isCap: !!req.body.isCap,
@@ -667,6 +667,8 @@ router.post('/embroidery/requests/:id/quote', authenticate, adminOnly, async (re
     if (priced.error) return res.status(400).json({ error: priced.error });
 
     if (req.body.dryRun) return res.json({ dryRun: true, ...priced });
+    if (req.body.previewCents != null && req.body.previewCents !== priced.totalCents)
+      return res.status(409).json({error:'Prices changed. Reload and check the new estimate before emailing.'});
 
     // Multiple products = multiple garment lines; sum them all.
     const garmentTotal = priced.lines.filter((l) => l.key === 'garment').reduce((t, l) => t + l.retailCents, 0);
@@ -815,8 +817,8 @@ router.post('/embroidery/requests/:id/files', authenticate, adminOnly, express.j
 
 // GET /embroidery/rush-levels — admin helper so the panel's dropdown and the
 // server agree on exactly one list.
-router.get('/embroidery/rush-levels', authenticate, adminOnly, (_req, res) => {
-  res.json(Object.entries(RUSH_LEVELS).map(([key, v]) => ({ key, ...v })));
+router.get('/embroidery/rush-levels', authenticate, adminOnly, async (_req, res, next) => {
+  try { res.json(embroiderySpeeds((await loadPricing()).rules)); } catch (e) { next(e); }
 });
 
 export default router;

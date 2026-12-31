@@ -31,6 +31,7 @@ const STATIC_PAGES = [
   { path: '/gifts',             priority: '0.7', changefreq: 'weekly' },
   { path: '/design',            priority: '0.8', changefreq: 'weekly' },
   { path: '/quote',             priority: '0.8', changefreq: 'monthly'},
+  { path: '/pricing',            priority: '0.9', changefreq: 'weekly' },
   { path: '/dtf',               priority: '0.8', changefreq: 'weekly' },
   // Commercial-intent DTF landing page. /dtf is the ordering tool; this is
   // the page that answers "dtf transfers atlanta".

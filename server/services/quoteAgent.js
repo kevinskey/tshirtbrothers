@@ -358,11 +358,6 @@ export async function priceRequest(parsed, tables, now = new Date()) {
       + 'Priced with NO rush charge; confirm the real date, because a genuine rush changes this number a lot.',
     );
   }
-  if (rushDays > 0) {
-    assumptions.push(
-      `Priced as a rush job — ${rushDays} day(s) inside our standard turnaround, from the ${parsed.needed_by} date in the email.`,
-    );
-  }
 
   for (const it of parsed.items) {
     if (!it.quantity) {
@@ -420,6 +415,9 @@ export async function priceRequest(parsed, tables, now = new Date()) {
   }
 
   const priced = lines.filter((l) => l.priced);
+  if (priced.some(line => line.breakdown?.rush_surcharge > 0)) {
+    assumptions.push(`Rush pricing applies to the requested deadline of ${parsed.needed_by}.`);
+  }
   const total = priced.reduce((n, l) => n + l.total, 0);
   const qty = priced.reduce((n, l) => n + l.quantity, 0);
   return {

@@ -142,6 +142,12 @@ export default function BlogPostPage() {
         {/* Divider */}
         <hr className="border-gray-200 mb-8" />
 
+        {slug === 'custom-t-shirt-printing-cost-atlanta-2026-price-guide' && (
+          <aside className="mb-6 rounded-xl bg-orange-50 p-4 text-sm text-gray-900">
+            The prices below are examples from the original article.{' '}
+            <Link to="/pricing" className="font-semibold underline">Check current prices for your order</Link>
+          </aside>
+        )}
         {/* Content */}
         <div
           className="prose prose-gray max-w-none prose-headings:font-display prose-a:text-red-600 prose-img:rounded-lg"

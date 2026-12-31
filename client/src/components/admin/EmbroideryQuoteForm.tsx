@@ -2,8 +2,8 @@
 // list and the Quotes workflow (quote detail drawer), so working an
 // embroidery job never requires leaving the quote.
 //
-// Pricing is the Lighthouse contract sheet x the house markup, computed
-// SERVER-side (lib/embroideryPricing.js). The preview below is a dryRun
+// Pricing uses the current Shop Pricing settings, computed
+// server-side (lib/shopEmbroidery.js). The preview below is a dryRun
 // call to the same endpoint that saves — one engine, zero drift — so what
 // the admin sees is byte-identical to what the customer will be emailed.
 import { useEffect, useRef, useState } from 'react';
@@ -93,10 +93,8 @@ export const EMBROIDERY_STATUS_STYLES: Record<string, string> = {
 
 const RUSH_OPTIONS = [
   { key: 'standard',  label: 'Standard (5–7 days)' },
-  { key: 'four_day',  label: '4 days (+25%)' },
-  { key: 'two_three', label: '2–3 days (+50%)' },
-  { key: 'next_day',  label: 'Next day (+75%)' },
-  { key: 'same_day',  label: 'Same day (+100%)' },
+  { key: 'next_day', label: 'Next business day' },
+  { key: 'same_day', label: 'Same day' },
 ] as const;
 
 export function embroideryMoney(cents: number) {
@@ -108,7 +106,16 @@ export function EmbroideryQuoteForm({ request }: { request: EmbroideryRequest })
   const qc = useQueryClient();
   const [estimatorIndex, setEstimatorIndex] = useState<number | null>(null);
   const reqItems = request.items ?? [];
-  const multiGarment = request.garment_mode === 'tsb' && reqItems.length > 0;
+  const [shopService, setShopService] = useState<'stitch' | 'polo' | 'cap'>(() =>
+    request.garment_mode === 'own' || reqItems.length > 1 ? 'stitch'
+    : request.placement === 'hat_front' ? 'cap'
+    : /polo/i.test(reqItems[0]?.product_name || request.garment_choice || '') ? 'polo' : 'stitch');
+  const [repeatLogo, setRepeatLogo] = useState(false);
+  const bundled = shopService !== 'stitch';
+  const multiGarment = !bundled && request.garment_mode === 'tsb' && reqItems.length > 0;
+  const [cost, setCost] = useState('');
+  const [itemCosts, setItemCosts] = useState<string[]>(() => reqItems.map(() => ''));
+  const toCents = (value: string) => Math.round((parseFloat(value) || 0) * 100);
 
   // One row per DESIGN — each has its own stitch count and run quantity
   // (two placements on one shirt = two runs). Seeded from design_count, with
@@ -207,7 +214,7 @@ export function EmbroideryQuoteForm({ request }: { request: EmbroideryRequest })
   const designsOk = designs.every((d) => d.stitchCount > 0 && d.quantity > 0);
   const stitchCount = designs.reduce((t, d) => t + d.stitchCount, 0);
   const quantity = parseInt(qty.replace(/[^0-9]/g, ''), 10) || 0;
-  const garmentCentsPerPiece = request.garment_mode === 'own'
+  const garmentCentsPerPiece = bundled || request.garment_mode === 'own'
     ? 0
     : Math.round((parseFloat(garment) || 0) * 100);
 
@@ -217,11 +224,13 @@ export function EmbroideryQuoteForm({ request }: { request: EmbroideryRequest })
   const garments = multiGarment
     ? reqItems.map((it, i) => ({
         label: `${it.product_name ?? 'Garment'}${it.style_number ? ` (${it.style_number})` : ''}`,
+        costCentsPerPiece: toCents(itemCosts[i] ?? ''),
         centsPerPiece: Math.round((parseFloat(itemPrices[i] ?? '') || 0) * 100),
         quantity: it.quantity,
       }))
     : undefined;
-  const garmentsReady = !multiGarment || garments!.every((g) => g.centsPerPiece > 0);
+  const garmentsReady = bundled || request.garment_mode === 'own' ||
+    (multiGarment ? garments!.every(g => g.centsPerPiece > 0 && g.costCentsPerPiece > 0) : garmentCentsPerPiece > 0 && toCents(cost) > 0);
 
   // Custom lines: a row counts once it has a label and a non-zero amount; a
   // half-filled row holds the preview so a typo can't ship as $0.
@@ -233,6 +242,7 @@ export function EmbroideryQuoteForm({ request }: { request: EmbroideryRequest })
     || extraLines.every((l) => l.label !== '' && Number.isInteger(l.amountCents) && l.amountCents !== 0);
 
   const input: EmbroideryQuoteInput = {
+    shopService, repeatLogo, garmentCostCentsPerPiece: bundled ? 0 : toCents(cost),
     stitchCount, quantity, garmentCentsPerPiece, garments, rush, isCap, capBack,
     // A design with no DST yet is an ESTIMATE — the engine labels its line
     // "(estimated)" and the quote email explains the true-up.
@@ -249,22 +259,26 @@ export function EmbroideryQuoteForm({ request }: { request: EmbroideryRequest })
   // unpriced garments simply aren't in it yet. Sending stays gated below.
   useEffect(() => {
     if (!designsOk || quantity <= 0 || !extrasOk) { setPreview(null); setPreviewError(null); return; }
+    setPreview(null);
+    let active = true;
     const t = setTimeout(async () => {
       try {
         const p = await previewEmbroideryQuote(request.id, input);
+        if (!active) return;
         setPreview(p);
         setPreviewError(null);
       } catch (e) {
+        if (!active) return;
         setPreview(null);
         setPreviewError((e as Error).message);
       }
     }, 400);
-    return () => clearTimeout(t);
+    return () => { active = false; clearTimeout(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [quantity, garmentCentsPerPiece, rush, isCap, capBack, request.id, JSON.stringify(garments), JSON.stringify(designs), JSON.stringify(extraLines)]);
+  }, [shopService, repeatLogo, cost, quantity, garmentCentsPerPiece, rush, isCap, capBack, request.id, JSON.stringify(garments), JSON.stringify(designs), JSON.stringify(extraLines)]);
 
   const send = useMutation({
-    mutationFn: () => sendEmbroideryQuote(request.id, input),
+    mutationFn: () => sendEmbroideryQuote(request.id, { ...input, previewCents: preview?.totalCents }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['embroidery-requests'] }),
   });
 
@@ -358,12 +372,26 @@ export function EmbroideryQuoteForm({ request }: { request: EmbroideryRequest })
           <input type="text" inputMode="numeric" value={qty} onChange={(e) => setQty(e.target.value)}
             className={`${field} w-16`} />
         </label>
-        {multiGarment ? null : request.garment_mode === 'tsb' ? (
+        {request.garment_mode === 'tsb' && <label className="text-xs font-medium text-gray-700">
+          Shop pricing
+          <select className={field} value={shopService} onChange={e => setShopService(e.target.value as typeof shopService)}>
+            <option value="stitch">Embroidery + separate garments</option>
+            <option value="polo">Stock polo included</option>
+            <option value="cap">Stock cap included</option>
+          </select>
+        </label>}
+        {!request.stitch_file_url && !request.digitization_paid_at && request.needs_digitizing !== false && <label className="text-xs font-medium text-gray-700 pb-2">
+          <input type="checkbox" checked={repeatLogo} onChange={e=>setRepeatLogo(e.target.checked)} /> Reuse existing stitch files
+        </label>}
+        {multiGarment || bundled ? null : request.garment_mode === 'tsb' ? (
+          <><label className="text-xs font-medium text-gray-700">Garment cost ($/pc)
+            <input type="text" inputMode="decimal" value={cost} onChange={e=>setCost(e.target.value)} className={field+' w-24'} />
+          </label>
           <label className="text-xs font-medium text-gray-700">
             Garment $/pc (retail)
             <input type="text" inputMode="decimal" value={garment} onChange={(e) => setGarment(e.target.value)}
               placeholder="e.g. 24.00" className={`${field} w-24`} />
-          </label>
+          </label></>
         ) : (
           <span className="pb-1.5 text-xs text-gray-500">Own garment — 2% spoilage terms apply</span>
         )}
@@ -373,9 +401,9 @@ export function EmbroideryQuoteForm({ request }: { request: EmbroideryRequest })
             {RUSH_OPTIONS.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
           </select>
         </label>
-        <label className="flex items-center gap-1.5 pb-1.5 text-xs font-medium text-gray-700">
+        {!bundled && <label className="flex items-center gap-1.5 pb-1.5 text-xs font-medium text-gray-700">
           <input type="checkbox" checked={isCap} onChange={(e) => setIsCap(e.target.checked)} /> Cap
-        </label>
+        </label>}
         <label className="flex items-center gap-1.5 pb-1.5 text-xs font-medium text-gray-700">
           <input type="checkbox" checked={capBack} onChange={(e) => setCapBack(e.target.checked)} /> Cap back
         </label>
@@ -384,7 +412,7 @@ export function EmbroideryQuoteForm({ request }: { request: EmbroideryRequest })
       {multiGarment && (
         <div className="mt-3 space-y-1.5">
           {reqItems.map((it, i) => (
-            <div key={i} className="flex items-center gap-2 text-xs">
+            <div key={i} className="flex flex-wrap items-center gap-2 text-xs">
               {it.image_url && <img src={it.image_url} alt="" className="h-7 w-7 rounded bg-gray-100 object-contain" />}
               <span className="min-w-0 flex-1 truncate text-gray-700">
                 {it.product_name}{it.style_number ? ` (${it.style_number})` : ''}
@@ -393,7 +421,9 @@ export function EmbroideryQuoteForm({ request }: { request: EmbroideryRequest })
                 {' · '}{it.placement.replace(/_/g, ' ')} · {it.desired_size}
               </span>
               <label className="flex items-center gap-1 font-medium text-gray-600">
-                $/pc
+                Cost
+                <input type="text" inputMode="decimal" value={itemCosts[i] ?? ''} onChange={e => setItemCosts(prev => prev.map((v,j) => j===i ? e.target.value : v))} className="w-20 rounded border border-gray-300 px-2 py-1" />
+                Retail
                 <input
                   type="text" inputMode="decimal" value={itemPrices[i] ?? ''}
                   onChange={(e) => setItemPrices((prev) => prev.map((v, j) => (j === i ? e.target.value : v)))}
@@ -407,7 +437,7 @@ export function EmbroideryQuoteForm({ request }: { request: EmbroideryRequest })
         </div>
       )}
 
-      {/* Custom pricing lines — anything the Lighthouse sheet doesn't model:
+      {/* Custom pricing lines — additional manual adjustments:
           art charges, extra placements, discounts (negative amounts). They're
           priced by the same server engine so the saved quote and the email
           carry them verbatim. */}
@@ -448,7 +478,7 @@ export function EmbroideryQuoteForm({ request }: { request: EmbroideryRequest })
             <span>Total to customer</span><span>{embroideryMoney(preview.totalCents)}</span>
           </div>
           <div className="flex justify-between text-[11px] text-gray-400">
-            <span>Our vendor cost (Lighthouse)</span><span>{embroideryMoney(preview.costCents)}</span>
+            <span>Estimated production cost</span><span>{embroideryMoney(preview.costCents)}</span>
           </div>
         </div>
       )}
@@ -459,7 +489,7 @@ export function EmbroideryQuoteForm({ request }: { request: EmbroideryRequest })
             Estimates until digitized — the quote email carries an Accept &amp; pay deposit button; the deposit starts the work.
           </span>
         )}
-        {unpaid && (
+        {unpaid && !request.stitch_file_url && !repeatLogo && ['ready_to_quote','awaiting_payment'].includes(request.status) && (
           <button
             type="button"
             disabled={payLink.isPending}

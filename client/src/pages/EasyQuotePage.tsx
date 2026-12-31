@@ -18,6 +18,7 @@ import {
 // quote as a custom line the shop prices after review).
 const PRODUCT_TYPES = [
   { key: 'tshirt',     label: 'T-Shirt',    labelEs: 'Camiseta',        emoji: '👕', pricing: 'T-shirt' },
+  { key: 'polo',       label: 'Polo',       labelEs: 'Polo',            emoji: '👔', pricing: 'Polo' },
   { key: 'sweatshirt', label: 'Sweatshirt', labelEs: 'Sudadera',        emoji: '🧶', pricing: 'Sweatshirt' },
   { key: 'hoodie',     label: 'Hoodie',     labelEs: 'Hoodie',          emoji: '🧥', pricing: 'Hoodie' },
   { key: 'tank',       label: 'Tank',       labelEs: 'Camiseta s/mangas', emoji: '🎽', pricing: 'Tank' },
@@ -70,6 +71,7 @@ type CalcLine = {
   per_shirt: number;
   total: number;
   rush_surcharge: number;
+  review?: boolean;
 };
 
 // Live phone mask: digits only, rendered as XXX-XXX-XXXX.
@@ -165,6 +167,7 @@ function studioProductKey(name: string | undefined): ProductKey {
   const n = (name ?? '').toLowerCase();
   if (/hoodie|hooded/.test(n)) return 'hoodie';
   if (/sweatshirt|crewneck|fleece crew/.test(n)) return 'sweatshirt';
+  if (/polo/.test(n)) return 'polo';
   if (/tank|sleeveless/.test(n)) return 'tank';
   if (/jacket|windbreaker|softshell/.test(n)) return 'jacket';
   if (/\bcap\b|\bhat\b|beanie|trucker/.test(n)) return 'cap';
@@ -183,7 +186,7 @@ function studioProductKey(name: string | undefined): ProductKey {
 type StudioTier =
   | 'pending'
   | null
-  | { tier: typeof QUALITY_TIERS[number]['tier']; wholesale: number | null };
+  | { tier: typeof QUALITY_TIERS[number]['tier'] };
 
 // "Brand Name" for display — unless the catalog name already leads with
 // the brand, which S&S names often do.
@@ -324,11 +327,11 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
     const params = new URLSearchParams({ ss_id: ssId, garment: family });
     fetch(`/api/quote/product-tier?${params}`)
       .then((r) => (r.ok ? r.json() : null))
-      .then((d: { quality_tier?: string | null; wholesale?: number | null } | null) => {
+      .then((d: { quality_tier?: string | null } | null) => {
         if (cancelled) return;
         const tier = QUALITY_TIERS.find((t) => t.tier === d?.quality_tier)?.tier;
         if (!tier) { setStudioTier(null); return; }
-        setStudioTier({ tier, wholesale: typeof d?.wholesale === 'number' ? d.wholesale : null });
+        setStudioTier({ tier });
         setQuality((q) => q || tier);
       })
       .catch(() => { if (!cancelled) setStudioTier(null); });
@@ -370,9 +373,9 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
 
   useEffect(() => {
     fetch('/api/quote/options')
-      .then((r) => r.json())
-      .then((d) => setSettings(d.settings))
-      .catch(() => setSettings({ rush_surcharge_pct: 25, standard_turnaround: 7, rush_turnaround: 3 }));
+      .then((r) => r.ok ? r.json() : null)
+      .then((d) => { if (d?.settings) setSettings(d.settings); else throw new Error(); })
+      .catch(() => setError(tr('Pricing is unavailable. Please refresh and try again.', 'No hay precios disponibles. Actualiza la página e inténtalo de nuevo.')));
   }, []);
 
   const stepIdx = steps.indexOf(step);
@@ -411,8 +414,7 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step]);
 
-  // Days EARLIER than standard turnaround the customer needs it — each
-  // day adds the per-day rush percentage on the server.
+  // The server picks the rush tier from days earlier than standard.
   const rushDays = useMemo(() => {
     if (!needBy || !settings) return 0;
     // Calendar-day difference against the SHOP's (Eastern) date so
@@ -420,9 +422,21 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
     const today = etNow();
     today.setHours(0, 0, 0, 0);
     const days = Math.round((new Date(`${needBy}T00:00:00`).getTime() - today.getTime()) / 86_400_000);
-    return Math.max(0, settings.standard_turnaround - days);
+    return days <= 1 ? Math.max(0, settings.standard_turnaround - days) : 0;
   }, [needBy, settings]);
   const isRush = rushDays > 0;
+
+  // Use one payload builder for the preview and saved quote, including
+  // both sides of a studio handoff and the actual selected catalog blank.
+  const lineInputs = (p: typeof PRODUCT_TYPES[number]) => ({
+    garmentName: p.pricing, qualityTier: quality || 'Standard',
+    methodName: 'DTF', numLocations: printSides, colorsPerLocation: 1,
+    locations: { front: true, back: printSides === 2 }, color,
+    rush: isRush, rushDays, dateNeeded: needBy, productSsId: studio?.product?.ss_id,
+    sizes: SIZES
+      .map((s) => ({ size: s, quantity: parseInt(qty[p.key]?.[s] ?? '0', 10) || 0 }))
+      .filter((s) => s.quantity > 0),
+  });
 
   /* Live pricing when the quote card opens. */
   useEffect(() => {
@@ -434,34 +448,24 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
       try {
         const lines: CalcLine[] = [];
         for (const p of pricedTypes) {
-          const sizes = SIZES
-            .map((s) => ({ size: s, quantity: parseInt(qty[p.key]?.[s] ?? '0', 10) || 0 }))
-            .filter((s) => s.quantity > 0);
-          if (sizes.length === 0) continue;
+          const inputs = lineInputs(p);
+          if (inputs.sizes.length === 0) continue;
           const res = await fetch('/api/quote/calculate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              garmentName: p.pricing,
-              qualityTier: quality || 'Standard',
-              methodName: 'DTF',
-              numLocations: printSides,
-              colorsPerLocation: 1,
-              rush: isRush,
-              rushDays,
-              sizes,
-              // Pool the whole order for the quantity-tier discount.
-              discountQuantity: pricedTypes.reduce((s, t) => s + typeQty(t.key), 0),
-            }),
+            body: JSON.stringify(inputs),
           });
-          if (!res.ok) throw new Error(`Pricing failed for ${p.label}`);
           const d = await res.json();
+          if (res.status === 422 && d.code === 'MANUAL_QUOTE') {
+            lines.push({ key: p.key, label: pLabel(p), quantity: typeQty(p.key), review: true,
+              per_shirt: 0, total: 0, rush_surcharge: 0 });
+            continue;
+          }
+          if (!res.ok) throw new Error(d.error || `Pricing failed for ${p.label}`);
           lines.push({
             key: p.key, label: pLabel(p),
             quantity: d.quantity, per_shirt: d.per_shirt, total: d.total,
-            // breakdown.rush_surcharge is pre-markup; show what it
-            // actually adds to the customer total.
-            rush_surcharge: (d.breakdown?.rush_surcharge ?? 0) * (d.breakdown?.markup_multiplier ?? 1),
+            rush_surcharge: d.breakdown?.rush_surcharge ?? 0,
           });
         }
         if (!cancelled) setCalcLines(lines);
@@ -473,8 +477,9 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
     })();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step]);
+  }, [step, settings, quality, printSides, rushDays]);
 
+  const needsReview = customTypes.length > 0 || calcLines?.some((l) => l.review);
   const pricedTotal = (calcLines ?? []).reduce((s, l) => s + l.total, 0);
   const rushTotal = (calcLines ?? []).reduce((s, l) => s + l.rush_surcharge, 0);
 
@@ -510,22 +515,8 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
   const buildItems = () => {
     const items: unknown[] = [];
     for (const p of pricedTypes) {
-      const sizes = SIZES
-        .map((s) => ({ size: s, quantity: parseInt(qty[p.key]?.[s] ?? '0', 10) || 0 }))
-        .filter((s) => s.quantity > 0);
-      if (sizes.length === 0) continue;
-      items.push({
-        inputs: {
-          garmentName: p.pricing,
-          qualityTier: quality || 'Standard',
-          methodName: 'DTF',
-          numLocations: printSides,
-          colorsPerLocation: 1,
-          rush: isRush,
-          rushDays,
-          sizes,
-        },
-      });
+      const inputs = lineInputs(p);
+      if (inputs.sizes.length > 0) items.push({ inputs });
     }
     for (const p of customTypes) {
       const q = typeQty(p.key) || 1;
@@ -563,7 +554,7 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
         color && `Color: ${color}`,
         quality && `Quality: ${QUALITY_TIERS.find((t) => t.tier === quality)?.label}${
           typeof studioTier === 'object' && studioTier?.tier === quality
-            ? ` (by wholesale${studioTier.wholesale != null ? ` $${studioTier.wholesale.toFixed(2)}` : ''})`
+            ? ' (catalog tier)'
             : ''}`,
         `Print: ${printSides === 2 ? 'front & back (2 locations)' : 'front only (1 location)'}`,
         needBy && `Need by: ${needBy}${isRush ? ' (RUSH)' : ''}`,
@@ -578,6 +569,7 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           items: buildItems(),
+          expected_total: mode === 'deposit' ? pricedTotal : undefined,
           customer_name: name.trim(),
           customer_email: email.trim(),
           customer_phone: phone.trim(),
@@ -653,7 +645,7 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
       case 'quality': return !!quality;
       // ISO strings compare lexically; iOS date wheels ignore the input's
       // min attribute, so enforce the cutoff here too.
-      case 'date': return !!needBy && needBy >= minNeedBy;
+      case 'date': return !!settings && !!needBy && needBy >= minNeedBy;
       case 'art': return artUploading === 0; // optional — just wait for uploads
       // The quote screen is a review step: advance once the figures have
       // actually loaded, so nobody is sent to the contact questions while
@@ -836,7 +828,7 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
                 where we finally have an email to send the quote to. The
                 price itself was shown three screens ago. */}
             <div className="mt-6 space-y-3 border-t border-gray-200 pt-5">
-              <button type="button" disabled={!!submitBusy || !canNext}
+              {!needsReview && pricedTotal > 0 && <button type="button" disabled={!!submitBusy || !canNext}
                 onClick={() => submit('deposit')}
                 className="w-full inline-flex items-center justify-center gap-2 px-6 py-4 rounded-full text-white font-bold text-lg shadow-lg disabled:opacity-60"
                 style={{ background: ORANGE }}>
@@ -844,7 +836,7 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
                 {pricedTotal > 0
                   ? tr(`Accept $${pricedTotal.toFixed(2)} & Pay Deposit`, `Aceptar $${pricedTotal.toFixed(2)} y Pagar Dep\u00f3sito`)
                   : tr('Accept Quote & Pay Deposit', 'Aceptar y Pagar Dep\u00f3sito')}
-              </button>
+              </button>}
               <button type="button" disabled={!!submitBusy || !canNext}
                 onClick={() => submit('draft')}
                 className="w-full inline-flex items-center justify-center gap-2 px-6 py-4 rounded-full border-2 border-gray-300 font-bold disabled:opacity-60 hover:border-gray-900">
@@ -852,7 +844,8 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
                 {tr('Email me this quote', 'Env\u00edenme esta cotizaci\u00f3n')}
               </button>
               <p className="text-center text-xs text-gray-600">
-                {tr('Paying the deposit starts your order.', 'Al pagar el dep\u00f3sito, tu pedido comienza.')}
+                {needsReview ? tr('We’ll confirm the full price by email before taking a deposit.', 'Te confirmaremos el precio por correo antes de cobrar el depósito.')
+                  : tr('Paying the deposit starts your order.', 'Al pagar el depósito, tu pedido comienza.')}
               </p>
             </div>
           </Card>
@@ -861,6 +854,15 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
         {step === 'products' && (
           <Card title={tr('What do you want printed?', '¿Qué quieres estampar?')}
             sub={tr('Pick everything that applies.', 'Elige todo lo que aplique.')}>
+            <p className="mb-4 text-sm text-gray-600">
+              {tr('This form prices full-color DTF on garments.', 'Este formulario cotiza DTF a todo color en prendas.')}{' '}
+              <Link to="/quote/classic" className="font-semibold text-orange-700 underline">
+                {tr('Screen printing, vinyl or sublimation', 'Serigrafía, vinilo o sublimación')}
+              </Link>{' · '}
+              <Link to="/pricing" className="font-semibold text-orange-700 underline">
+                {tr('All prices', 'Todos los precios')}
+              </Link>
+            </p>
             <div className="grid grid-cols-2 gap-3">
               {PRODUCT_TYPES.map((p) => {
                 const on = picked.includes(p.key);
@@ -1047,20 +1049,16 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
               </Note>
             )}
             {settings && needBy && needBy >= minNeedBy && (
-              rushDays >= settings.standard_turnaround ? (
+              isRush ? (
                 <Note tone="amber">
-                  🚨 <strong>{tr('Same-day order', 'Pedido para hoy mismo')}</strong>{tr(' — a flat ', ' — aplica un recargo urgente fijo del ')}
-                  <strong>{Math.round((settings.same_day_rush_pct ?? 0.75) * 100)}%</strong>{tr(' rush premium applies. Pickup at our Fairburn shop; we drop everything for you.', '. Recogida en nuestro taller de Fairburn; dejamos todo para atenderte.')}
-                </Note>
-              ) : isRush ? (
-                <Note tone="amber">
-                  {tr("⚡ That's ", '⚡ Eso es ')}<strong>{rushDays} {tr(rushDays === 1 ? 'day' : 'days', rushDays === 1 ? 'día' : 'días')} {tr('sooner', 'antes')}</strong>{tr(` than our standard ${settings.standard_turnaround}-day turnaround — a `, ` de nuestro plazo estándar de ${settings.standard_turnaround} días — aplica un recargo urgente de `)}
-                  <strong>{Math.round(settings.rush_surcharge_pct * 100)}%{tr(' per-day rush fee', ' por día')}</strong> ({rushDays} ×{' '}
-                  {Math.round(settings.rush_surcharge_pct * 100)}% = {Math.round(rushDays * settings.rush_surcharge_pct * 100)}%)
-                  {tr(" applies and we'll move fast.", ' y nos moveremos rápido.')}
+                  {tr('Rush service adds ', 'El servicio urgente añade ')}
+                  <strong>{Math.round((rushDays >= settings.standard_turnaround
+                    ? settings.same_day_rush_pct ?? settings.rush_surcharge_pct
+                    : settings.rush_surcharge_pct) * 100)}%</strong>
+                  {tr(' to production. We’ll confirm availability.', ' a la producción. Confirmaremos la disponibilidad.')}
                 </Note>
               ) : (
-                <Note tone="green">{tr('✓ Plenty of time — standard turnaround, no rush fee.', '✓ Tiempo de sobra — plazo estándar, sin recargo urgente.')}</Note>
+                <Note tone="green">{tr('No rush fee. We’ll confirm the date.', 'Sin recargo urgente. Confirmaremos la fecha.')}</Note>
               )
             )}
           </Card>
@@ -1136,9 +1134,10 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
                     <div key={l.key} className="px-4 py-3 flex items-baseline justify-between gap-3">
                       <div>
                         <p className="font-semibold">{l.label} × {l.quantity}</p>
-                        <p className="text-xs text-gray-500">${l.per_shirt.toFixed(2)} {tr('each', 'c/u')} · {color} · {(() => { const t = QUALITY_TIERS.find((x) => x.tier === quality); return t ? qLabel(t) : ''; })()}</p>
+                        {l.review ? <p className="text-xs text-amber-700">{tr('Shop review needed', 'Se requiere revisión')}</p>
+                          : <p className="text-xs text-gray-500">${l.per_shirt.toFixed(2)} {tr('each', 'c/u')} · {color} · {(() => { const t = QUALITY_TIERS.find((x) => x.tier === quality); return t ? qLabel(t) : ''; })()}</p>}
                       </div>
-                      <p className="font-bold shrink-0">${l.total.toFixed(2)}</p>
+                      <p className="font-bold shrink-0">{l.review ? 'TBD' : `$${l.total.toFixed(2)}`}</p>
                     </div>
                   ))}
                   {customTypes.map((p) => (
@@ -1157,8 +1156,8 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
                       </p>
                     )}
                     <p className="flex items-baseline justify-between">
-                      <span className="font-bold">{tr('Estimated total', 'Total estimado')}{customTypes.length > 0 ? tr(' (instant items)', ' (artículos instantáneos)') : ''}</span>
-                      <span className="tsb-font-display text-2xl font-black">${pricedTotal.toFixed(2)}</span>
+                      <span className="font-bold">{tr('Estimated total', 'Total estimado')}{needsReview && pricedTotal > 0 ? tr(' (instant items)', ' (artículos instantáneos)') : ''}</span>
+                      <span className="tsb-font-display text-2xl font-black">{pricedTotal > 0 ? `$${pricedTotal.toFixed(2)}` : tr('After review', 'Tras revisión')}</span>
                     </p>
                   </div>
                 </div>
@@ -1168,7 +1167,8 @@ export default function EasyQuotePage({ lang = 'en' }: { lang?: 'en' | 'es' }) {
                     contact questions, where accepting actually happens. */}
                 <div className="mt-6 space-y-3">
                   <p className="text-center text-sm text-gray-600">
-                    {tr(
+                    {needsReview ? tr('Continue to request a confirmed quote from our team.', 'Continúa para solicitar una cotización confirmada.')
+                    : tr(
                       'That\u2019s the price. Next we\u2019ll grab your name and email so we can send it over \u2014 nothing is charged yet.',
                       'Ese es el precio. Ahora tomamos tu nombre y correo para envi\u00e1rtelo \u2014 todav\u00eda no se cobra nada.',
                     )}

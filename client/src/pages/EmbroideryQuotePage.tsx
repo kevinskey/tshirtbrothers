@@ -3,7 +3,7 @@
 // Embroidery cannot be instant-quoted the way screen printing can: price is
 // driven by STITCH COUNT. This page collects the request and artwork with
 // NO payment (Kevin 2026-10-06, estimate-first flow): the shop estimates
-// the count from the size, emails a full quote (digitizing $25/design +
+// the count from the size, emails a full quote (digitizing per design +
 // stitching + garments), and the quote's deposit is what starts the work.
 //
 // Garments: "get them from us" opens a live picker over the real catalog
@@ -17,7 +17,10 @@
 // internal form.
 import { useEffect, useRef, useState } from 'react';
 import Seo from '@/components/Seo';
+import { digitizationCents, useShopPricingMenu } from '@/lib/useShopPricingMenu';
 import { Loader2, Search, Upload, Check, AlertTriangle, X, Plus } from 'lucide-react';
+
+const money = (cents: number) => (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 
 const PLACEMENTS = [
   { key: 'left_chest',  label: 'Left chest' },
@@ -109,6 +112,7 @@ function knownContact(): { name: string; email: string; phone: string } {
 }
 
 export default function EmbroideryQuotePage() {
+  const digitizing = digitizationCents(useShopPricingMenu());
   const prefill = useRef(knownContact()).current;
   const [name, setName] = useState(prefill.name);
   const [email, setEmail] = useState(prefill.email);
@@ -217,13 +221,11 @@ export default function EmbroideryQuotePage() {
     setItems(mode === 'own' ? [newItem()] : []);
   };
 
-  // One entry per DESIGN — each is its own $25 digitization line on the
-  // quote (Kevin, 2026-10-04: "that's two separate $25 embroidery charges").
+  // Each new design has its own digitizing line on the quote.
   const fileRef = useRef<HTMLInputElement>(null);
   const [designs, setDesigns] = useState<Array<{ fileName: string; base64: string }>>([]);
 
-  // Already-digitized customers skip the $25 — the fee pays for digitizing,
-  // and they arrive with the stitch file in hand (Kevin, 2026-10-03).
+  // A customer-supplied stitch file skips the digitizing charge.
   const [artMode, setArtMode] = useState<'image' | 'stitch'>('image');
   const stitchRef = useRef<HTMLInputElement>(null);
   const [stitchFileName, setStitchFileName] = useState('');
@@ -329,7 +331,7 @@ export default function EmbroideryQuotePage() {
       <Seo
         path="/embroidery"
         title="Embroidery Quote — T-Shirt Brothers"
-        description="Upload your logo for custom embroidery. $25 digitization, then a stitch-count quote on polos, hats, jackets and more."
+        description="Upload your logo for custom embroidery. Get a stitch-count quote for polos, hats, jackets and more."
       />
       {/* Faint oversized splat watermark — same device as the quote wizard. */}
       <img
@@ -345,13 +347,11 @@ export default function EmbroideryQuotePage() {
             Atlanta&rsquo;s custom t-shirt shop · (470) 622-1392
           </p>
           <p className="mt-3 text-sm leading-relaxed text-gray-600">
-            Embroidery is priced by <strong>stitch count</strong>. Send us your artwork
-            and size and we estimate it for you — your full quote lands in your inbox:
-            digitizing (<strong className="text-orange-600">$25</strong> per design),
-            stitching, and garments if we supply them.{' '}
-            <strong>Nothing is billed now</strong> — a deposit on the quote is what
-            starts the work, and we confirm the exact stitch count with you before
-            anything sews. The stitch file is yours to keep.
+            Send your artwork and the size you want. We’ll email a quote based on the
+            <strong> stitch count</strong>, garments and any digitizing needed.
+            {digitizing != null && <> Digitizing costs <strong className="text-orange-700">{money(digitizing)}</strong> per new design.</>}{' '}
+            <strong>No payment is due now.</strong> Your deposit starts the work.
+            We confirm the stitch count before sewing, and you keep the stitch file.
           </p>
         </div>
 
@@ -367,7 +367,7 @@ export default function EmbroideryQuotePage() {
                 }`}
               >
                 <span className="block font-bold">I have a logo or image</span>
-                <span className="block text-xs text-gray-500">We digitize it — $25 per design, on your quote</span>
+                <span className="block text-xs text-gray-500">{digitizing == null ? 'We’ll quote digitizing per design' : 'Digitizing · ' + money(digitizing) + ' per design'}</span>
               </button>
               <button
                 type="button" onClick={() => setArtMode('stitch')}
@@ -432,11 +432,13 @@ export default function EmbroideryQuotePage() {
                 ? 'Optional: pictures of the design(s) (PNG/JPG)'
                 : designs.length === 0
                   ? 'Upload your logo or design (PNG/JPG, up to 20 MB)'
-                  : 'Add another design — each design is its own $25 digitization'}
+                  : 'Add another design' + (digitizing == null ? '' : ' · ' + money(digitizing) + ' digitizing')}
             </button>
             {artMode === 'image' && designs.length > 1 && (
               <p className="mt-1.5 text-xs text-gray-600">
-                {designs.length} designs — digitization total <strong className="text-orange-600">${designs.length * 25}</strong> ($25 each).
+                {designs.length} designs · {digitizing == null ? 'We’ll confirm the digitizing fee in your quote.' : (
+                  <>Digitizing total <strong className="text-orange-700">{money(designs.length * digitizing)}</strong> ({money(digitizing)} each).</>
+                )}
               </p>
             )}
             <input
@@ -658,7 +660,7 @@ export default function EmbroideryQuotePage() {
               ))}
               {garmentMode === 'tsb' && (
                 <p className="text-xs text-gray-500">
-                  {totalPieces} piece{totalPieces === 1 ? '' : 's'} total — pricing drops at 2, 6, 24, 72, 144 and 500. Over 1,000, call us.
+                  {totalPieces} piece{totalPieces === 1 ? '' : 's'} total · Your quote will include the quantity price for each design.
                 </p>
               )}
             </section>
@@ -729,9 +731,9 @@ export default function EmbroideryQuotePage() {
           {/* The fine print — mirrors our production terms so nobody is
               surprised later. */}
           <div className="rounded-lg bg-gray-50 px-4 py-3 text-xs leading-relaxed text-gray-500">
-            <p><strong>Turnaround:</strong> standard production is 5–7 business days. Rush available — 4 days +25%, 2–3 days +50%, next day +75%, same day +100% (subject to availability).</p>
+            <p><strong>Turnaround:</strong> standard production is 5–7 business days. Ask us to confirm rush availability and pricing for your deadline.</p>
             <p className="mt-1"><strong>Your own garments:</strong> you assume liability for workmanship on supplied goods; please allow up to 2% for spoilage. Spoilage beyond 2% is credited.</p>
-            <p className="mt-1"><strong>Artwork:</strong> best formats are .ai, .cdr, .eps; .jpg/.tiff/.bmp accepted. Art that isn&rsquo;t camera-ready may incur art charges at $40/hr — we&rsquo;ll tell you before any of that happens.</p>
+            <p className="mt-1"><strong>Artwork</strong> · We prefer AI, CDR or EPS and accept JPG, TIFF or BMP. We’ll quote any artwork preparation fee before starting.</p>
           </div>
         </div>
       </div>

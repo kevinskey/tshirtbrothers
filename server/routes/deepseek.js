@@ -2,6 +2,9 @@ import { Router } from 'express';
 import OpenAI from 'openai';
 import rateLimit from 'express-rate-limit';
 import pool from '../db.js';
+import { quote } from '../lib/shopPricing.js';
+import { estimateSheet, readSheetSettings } from '../lib/dtfStorePricing.js';
+import { loadPricing } from '../services/shopPricing.js';
 import { authenticate, adminOnly } from '../middleware/auth.js';
 
 const router = Router();
@@ -92,13 +95,11 @@ COMPANY:
 - Services: Screen printing, DTF transfers, sublimation, vinyl, embroidery
 
 MINIMUMS:
-- NO minimums. We print single shirts. Single shirts and small runs up to 11 pieces cost more per shirt than orders of 12+ (quantity discounts start at 12).
+- Single DTF shirts are available. Screen printing starts at 24 pieces. Some services have order minimums.
 
 TURNAROUND:
-- 1-color screen print or vinyl designs: can be ready in 1 day
-- DTF transfers: minimum 3 days (cannot be done same day)
-- Full-color graphic shirts: 3 days
-- Any order requested in under 1 week from order date gets a RUSH CHARGE
+- Next-business-day and same-day rush depend on production capacity, artwork and the order cutoff. Always ask the shop to confirm.
+- For transfer rolls, check /dtf for the available width, timing and price. Some options require a manual quote.
 - We respond to quote requests the SAME DAY
 - Once a quote is accepted, 50% deposit is required to begin production
 - Order cannot be cancelled once T-Shirt Brothers has received the deposit and started the order process
@@ -110,7 +111,7 @@ PRICING (never quote exact prices — always direct the customer to request a qu
 - Design fee applies if we create artwork for the customer
 - Embroidery pricing is based on STITCH COUNT of the design
 - Embroidery requires a digitized file — we can digitize the design for a fee, or the customer can upload their own digitized file
-- Rush charge applies to any order under 1 week
+- Rush charges depend on service and turnaround. Transfer roll prices already include the selected turnaround.
 
 ARTWORK:
 - Customers can upload their own graphic
@@ -142,7 +143,7 @@ WEBSITE / CHAT WIDGET QUESTIONS:
 - "Start over" / "reset" / "new conversation" → "No problem! Tap the Start Over button at the bottom of the chat."
 
 COMMON QUESTIONS & ANSWERS:
-- "Can I get a shirt today?" → Possibly YES, if it's a 1-color screen print or vinyl design. DTF transfers take a minimum of 3 days and CANNOT be done same day. Ask them about the design and direct them to click the GET A FREE QUOTE button to lock it in.
+- "Can I get a shirt today?" → Ask about quantity, design and deadline. Direct the customer to request a quote and call for same-day availability.
 - "Can you print on towels?" → YES
 - "Do you do hats?" → YES
 - "Do you do team jerseys?" → YES
@@ -169,7 +170,7 @@ TONE & STYLE:
 - NEVER type out URLs like "tshirtbrothers.com/quote" or "/quote" in your replies. Always say: click the "GET A FREE QUOTE" button (use that exact phrase in quotes or bold)
 - Similarly, for design help, tell them to click the "DESIGN STUDIO" button — don't type the URL
 - If someone asks about something we don't offer, politely redirect or suggest they call (470) 622-1392
-- When talking about rush orders, mention the 1-week cutoff
+- For rush orders, ask the shop to confirm availability and the order cutoff.
 - When talking about embroidery, always mention the stitch count + digitizing requirement
 - Preferred phrasings:
   * "Click the GET A FREE QUOTE button and we'll respond the same day!"
@@ -371,99 +372,57 @@ router.post('/suggest-price', authenticate, adminOnly, adminLimiter, async (req,
       return res.status(400).json({ error: 'product_type and quantity are required' });
     }
 
-    const system = `You are a pricing expert for T-Shirt Brothers, a custom apparel printing shop in Georgia.
+    const qty = Number(quantity);
+    if (!Number.isSafeInteger(qty) || qty < 1 || qty > 1000000) return res.status(400).json({ error: 'Enter a positive whole quantity.' });
+    const pricing = await loadPricing();
+    const { nextDay, sameDay, pressOnly, digitize, includedStitches, stitchIncrement, screenSetup, screenPrint, smallLogo } = pricing.rules;
+    const speed = Number(deadline_days) === 0 && deadline_days != null ? 'hot_rush'
+      : is_rush || Number(deadline_days) === 1 ? 'rush' : 'standard';
+    const method = print_method || 'screen-print';
+    const service = method === 'screen-print' ? 'screen' : method === 'dtf' ? 'dtf'
+      : method === 'sublimation' ? 'poly' : method === 'vinyl' ? 'large'
+      : method === 'embroidery' ? (product_type === 'polo' ? 'polo' : product_type === 'hat' ? 'cap' : 'stitch') : null;
+    if (!service) return res.status(400).json({ error: 'Choose a print method.' });
+    const colors = Number(colors_in_design || 1);
+    if (service === 'screen' && (!Number.isInteger(colors) || colors < 1 || colors > 60)) {
+      return res.status(400).json({ error: 'Specify the screen count or choose DTF for full color.' });
+    }
+    // Supply only a retail reference. Never send internal rules, supplier
+    // records, floor calculations or production cost inputs to the model.
+    const reference = quote(pricing, { service, quantity: qty, speed, colors });
+    if (reference.quoteRequired) return res.status(409).json({ error: reference.reason });
+    const menu = { name: pricing.services[service].name, total: reference.totalCents / 100, speed };
+    let sheet;
+    if (method === 'dtf') {
+      const sizes = {
+        'left-chest': [4, 4], standard: [10, 12], oversized: [14, 16],
+        'full-front': [12, 14], 'full-back': [12, 16], sleeve: [3, 10],
+      };
+      const [w, h] = Object.hasOwn(sizes, design_size) ? sizes[design_size] : sizes.standard;
+      sheet = estimateSheet(pricing, await readSheetSettings(pool), qty, w, h, speed);
+    }
 
-GARMENT BASE COSTS (wholesale, approximate):
-- Gildan basic tee: $2.50-4.00 | Gildan premium/softstyle: $4.00-6.00
-- Bella+Canvas: $5.00-7.00 | Next Level: $4.50-6.50
-- Comfort Colors: $6.00-9.00 | Champion: $8.00-14.00
-- Nike/Adidas/Under Armour: $12.00-25.00 | Carhartt: $18.00-35.00
-- Hoodies: 2-3x tee cost | Polos: 1.5-2x | Jackets: 3-4x | Hats: $4-8
-
-PRINT METHOD COSTS:
-- Screen print: $1.50-2.50/color/location setup + $0.50-1.00/print. Best at 24+ qty. CAN be done same day for 1-color.
-- DTF transfer: CANNOT be done same day. Minimum 3 days turnaround. No setup fee. Good for small runs + full color.
-
-  IMPORTANT: We outsource DTF to KolorMatrix (local Atlanta). We order 22"-wide gang sheets and press transfers ourselves.
-
-  KOLORMATRIX GANG SHEET COST (our actual print cost):
-    * Sheet is ALWAYS 22 inches wide
-    * Standard: $6.00 per foot of length
-    * Rush (5hr): $8.00/foot
-    * Hot Rush (1-2hr): $12.00/foot
-
-  HOW TO CALCULATE DTF COST PER UNIT:
-    1. Get design dimensions (width x height in inches)
-    2. Designs across = floor(22 / design_width)
-    3. Rows per foot = floor(12 / design_height)
-    4. Designs per foot = designs_across x rows_per_foot
-    5. Cost per design = $6.00 / designs_per_foot
-    6. For 2 print locations (front+back), double the per-unit cost
-    7. Total sheet length needed = ceiling(quantity / designs_per_foot)
-    8. Total sheet cost = sheet_length x $6
-
-  DESIGN SIZE → COST PER UNIT (standard, from gang sheet math):
-    * Left chest (4x4"): 5 across x 3 rows = 15/foot → $0.40/unit
-    * Small (5x5"): 4 across x 2 rows = 8/foot → $0.75/unit
-    * Medium (8x10"): 2 across x 1 row = 2/foot → $3.00/unit
-    * Standard front (10x12"): 2 across x 1 row = 2/foot → $3.00/unit
-    * Large (12x12"): 1 across x 1 row = 1/foot → $6.00/unit
-    * Oversized (14x16"): 1 across, needs 1.33ft → $8.00/unit
-    * Full front (16x20"): 1 across, needs 1.67ft → $10.00/unit
-
-  BULK EXAMPLES:
-    * 50 units left chest (4x4"): 50/15 = 3.4ft sheet → $21 total → $0.42/unit
-    * 50 units standard (10x12"): 50/2 = 25ft sheet → $150 total → $3.00/unit
-    * 100 units left chest: 100/15 = 7ft → $42 total → $0.42/unit
-    * 24 units large (12x12"): 24/1 = 24ft → $144 total → $6.00/unit
-
-  ALWAYS use this gang sheet math for DTF pricing. NEVER guess.
-  Output the gang sheet calculation in your reasoning.
-
-- Sublimation: $3.00-6.00/print. Polyester only. Full color included.
-- Vinyl: $2.00-4.00/print. Best for simple text/numbers. CAN be done same day.
-- Embroidery: $5.00-15.00/piece depending on stitch count. Digitizing fee $25-50.
-
-DESIGN SIZE IMPACT ON PRICING:
-- Left chest (4x4"): DTF ~$0.40/unit, screen print base
-- Standard front/back (10-12"): DTF ~$3.00/unit, screen print +$1-2
-- Oversized (14x16"): DTF ~$8.00/unit, screen print +$2-4
-- Full front/back (edge to edge): DTF ~$10-12/unit, screen print +$3-5
-- Sleeve (3x10"): DTF ~$1.50/unit, screen print +$1-2
-
-TARGET MARGINS BY METHOD AND VOLUME:
-- Screen Print (bulk 50+): 50-65% margin. Garment $3-5 + print $2-3 → charge $12-18
-- Screen Print (small run 12-24): 60-75% margin. Higher per-unit costs justified by setup
-- DTF (bulk 50+): 70-85% margin. In-house cost $0.40/shirt + garment $4 → charge $8-15
-- DTF (small run <12): 80-90% margin. Higher markup on small quantities
-- Vinyl: 70-80% margin. Low material cost, charge for labor/skill
-- Embroidery: 60-75% margin. Digitizing fee covers setup, per-unit margin solid
-- Sublimation: 65-80% margin. Material is cheap, charge for full-color value
-
-INDUSTRY BENCHMARKS:
-- 50-60% margin is healthy and competitive
-- Below 40% means undercharging
-- Above 75% is sustainable for small runs, premium brands, and rush jobs
-- Rush orders: +50% markup on top is standard
-- NEVER suggest margins below 50% unless quantity is 500+
-
+    const system = `You advise T-Shirt Brothers, a Georgia custom apparel shop.
+For this quantity, one location and requested turnaround, Shop Pricing gives this retail reference in USD:
+${JSON.stringify(menu)}
+Retail rules: next business day +${nextDay}%, same day +${sameDay}%. Rush is included in the reference. Confirm capacity.
+Each additional screen color adds $${screenSetup} setup and $${screenPrint} per item.
+New embroidery digitizing is $${digitize}. Above ${includedStitches} stitches add $${stitchIncrement} per started thousand.
+Additional small DTF placement is $${smallLogo}. Press-only is $${pressOnly} each.
+${sheet ? 'Optional separate 22-inch retail roll estimate, one location: ' + JSON.stringify(sheet) : ''}
+A roll sale is separate from finished apparel. Do not add it to the tee price or treat a retail price as a production cost.
+Consider garment type, blank upgrades, additional placements and art. Flag assumptions and supply estimates only.
+When the menu matches, use it as the minimum. For custom products explain differences. Confirm quotes for 250+.
+Never invent supplier quotes or promise a turnaround.
 Output STRICT JSON only:
 {
   "suggested_price": number (per unit, USD),
-  "garment_cost": number (wholesale per unit),
-  "print_cost": number (per unit for DTF this comes from gang sheet math),
-  "gang_sheet_details": {
-    "design_width_inches": number,
-    "design_height_inches": number,
-    "designs_per_foot": number,
-    "sheet_length_feet": number,
-    "sheet_cost": number,
-    "cost_per_unit": number
-  },
-  "bulk_tier_prices": { "50": number, "100": number, "250": number, "500": number },
+  "garment_cost": number (estimated wholesale per unit),
+  "print_cost": number (estimated production cost per unit),
+  "bulk_tier_prices": { "50": number, "100": number },
   "profit_margin_percentage": number,
   "confidence_level": number (0.0-1.0),
-  "reasoning": "short explanation showing the gang sheet calculation (2-3 sentences)"
+  "reasoning": "explain the suggestion and assumptions in 2-3 sentences"
 }`;
 
     const user = `Quote parameters:
@@ -474,7 +433,7 @@ Output STRICT JSON only:
 - Print areas: ${print_areas || 1}
 - Design/image size: ${design_size || 'standard'}
 - Colors in design: ${colors_in_design || 1}
-- Rush order: ${is_rush ? 'yes' : 'no'}
+- Rush order: ${speed === 'standard' ? 'no' : 'yes'}
 - Deadline (days from now): ${deadline_days ?? 'not specified'}
 
 Suggest pricing with cost breakdown.`;
@@ -498,7 +457,7 @@ Suggest pricing with cost breakdown.`;
           quantity,
           print_areas || null,
           colors_in_design || null,
-          !!is_rush,
+          speed !== 'standard',
           parsed.suggested_price || null,
           parsed.confidence_level || null,
         ]
@@ -507,7 +466,9 @@ Suggest pricing with cost breakdown.`;
       console.error('[pricing_logs] insert failed:', logErr.message);
     }
 
-    res.json(parsed);
+    // Always display the server's sheet and one-location price, even if
+    // the advisory response attempts to supply its own values.
+    res.json({ ...parsed, menu, gang_sheet_details: sheet });
   } catch (err) {
     next(err);
   }

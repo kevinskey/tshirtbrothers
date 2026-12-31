@@ -15,6 +15,8 @@ import { sendGangSheetReadyToCustomer, sendGangSheetToVendor, sendGangSheetVendo
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { ensureCustomer, isValidPhone } from '../lib/customers.js';
 import { getShopClosure } from '../lib/shopStatus.js';
+import { loadPricing } from '../services/shopPricing.js';
+import { publicRoll, sheetLength, sheetTotalCents, readSheetSettings } from '../lib/dtfStorePricing.js';
 
 const router = Router();
 
@@ -93,9 +95,7 @@ export const TIER_PROMISES = {
 };
 
 export async function loadSettings() {
-  const { rows } = await pool.query('SELECT * FROM gang_sheet_store_settings WHERE id = 1');
-  if (!rows[0]) throw new Error('gang_sheet_store_settings row missing — run gang_sheet_store_v1.sql');
-  return rows[0];
+  return readSheetSettings(pool);
 }
 
 // 'HH:MM:SS' (or 'HH:MM') -> '11:00 AM' / '1:30 PM'. Postgres TIME columns
@@ -175,14 +175,14 @@ export function tierAvailability(settings, now = new Date(), closure = { closed:
    The store sells three rolls (12", 22", 34"), all by the linear foot. Width lives here as
    data rather than the bare 6600 that used to be sprinkled through this
    file, so every pixel bound, price lookup and validation reads the same
-   source. Adding a third roll means one entry here plus its rate columns.
+   source. Price rules come from Shop Pricing.
 
    `px` is the width at 300 DPI, which is also the exact pixel width an
    uploaded print-ready file must match. */
 export const SHEET_WIDTHS = {
-  12: { in: 12, px: 3600, rateCols: ['rate_12_standard_cents', 'rate_12_rush_cents', 'rate_12_hot_rush_cents'] },
-  22: { in: 22, px: 6600, rateCols: ['rate_standard_cents', 'rate_rush_cents', 'rate_hot_rush_cents'] },
-  34: { in: 34, px: 10200, rateCols: ['rate_34_standard_cents', 'rate_34_rush_cents', 'rate_34_hot_rush_cents'] },
+  12: { in: 12, px: 3600 },
+  22: { in: 22, px: 6600 },
+  34: { in: 34, px: 10200 },
 };
 const TIER_ORDER = ['standard', 'rush', 'hot_rush'];
 
@@ -212,14 +212,6 @@ export function widthInFromPx(px) {
   return null;
 }
 
-// Per-foot rates for one width, keyed by tier.
-export function ratesForWidth(settings, widthIn) {
-  const { rateCols } = SHEET_WIDTHS[normalizeWidthIn(widthIn)];
-  const out = {};
-  TIER_ORDER.forEach((tier, i) => { out[tier] = settings[rateCols[i]]; });
-  return out;
-}
-
 // Which widths a customer may actually pick right now. 22" is always on —
 // it's the house roll and there's no kill switch for it; 12" and 34" can
 // each be turned off in /admin without a deploy if that roll is out.
@@ -242,32 +234,15 @@ export function maxSheetPixels(settings) {
   return Math.ceil(widest * settings.max_ft * 3600 * 1.1);
 }
 
-export function priceCents(settings, lengthFt, tier, widthIn = 22) {
-  const ft = Math.ceil(Number(lengthFt));
-  if (!Number.isFinite(ft) || ft < settings.min_ft || ft > settings.max_ft) {
-    throw new Error('invalid length');
-  }
-  const rate = ratesForWidth(settings, widthIn)[tier];
-  // == null (not falsy) so a legitimately-configured 0 rate still prices —
-  // only an unrecognized tier key should throw.
-  if (rate == null) throw new Error('invalid tier');
-  return ft * rate;
-}
-
 router.get('/config', async (req, res, next) => {
   try {
-    const s = await loadSettings();
-    const closure = await getShopClosure();
+    const [s, closure, pricing] = await Promise.all([loadSettings(), getShopClosure(), loadPricing()]);
+    const widths = activeWidths(s).map(w => publicRoll(pricing, s, SHEET_WIDTHS[w]));
+    res.set('Cache-Control', 'no-store');
     res.json({
-      // `rates` stays the 22" ladder at the top level: it predates the
-      // width option and older clients (a cached SPA bundle, the iOS app)
-      // read it directly. `widths` is the width-aware shape.
-      rates: ratesForWidth(s, 22),
-      widths: activeWidths(s).map((w) => ({
-        in: w,
-        px: SHEET_WIDTHS[w].px,
-        rates: ratesForWidth(s, w),
-      })),
+      rates: widths.find(w => w.in === 22).rates,
+      widths,
+      press_only_cents: Math.round(pricing.rules.pressOnly * 100),
       tiers: tierAvailability(s, new Date(), closure),
       closure,
       min_ft: s.min_ft,
@@ -591,15 +566,29 @@ router.post('/checkout', checkoutLimiter, async (req, res, next) => {
     if (!activeWidths(s).includes(widthIn)) {
       return res.status(400).json({ error: `${widthIn}" sheets aren't available right now.` });
     }
-    let cents;
-    try { cents = priceCents(s, length_ft, tier, widthIn); }
-    catch { return res.status(400).json({ error: `Length must be ${s.min_ft}–${s.max_ft} ft` }); }
+    const ft = sheetLength(s, length_ft);
+    if (ft === null) {
+      return res.status(400).json({ error: `Length must be ${s.min_ft}–${s.max_ft} whole feet` });
+    }
     // Height must fit the purchased length (1 ft = 3,600 px, +2% tolerance).
     // Uses the server-parsed height from the file key, never a client-sent
     // value — this is the price-integrity fix from the final review (C1).
-    if (fileHeightPx > Math.ceil(length_ft) * 3600 * 1.02) {
+    if (fileHeightPx > ft * 3600 * 1.02) {
       return res.status(400).json({ error: 'Your file is taller than the sheet length you picked — bump the length up' });
     }
+    // Only a server-parsed file width, validated length and available speed
+    // reach the pricing engine. An estimate from the browser is a stale-price
+    // guard, never the amount to charge. Keep the upload for the next try.
+    const pricing = await loadPricing();
+    const cents = sheetTotalCents(pricing, widthIn, ft, tier);
+    if (cents === null) {
+      return res.status(409).json({ quote_required: true, error: 'Please request a quote to confirm this sheet and turnaround.' });
+    }
+    const shippingCents = delivery === 'ship' ? s.shipping_flat_cents : 0;
+    if (req.body.expected_total_cents !== undefined && req.body.expected_total_cents !== cents + shippingCents) {
+      return res.status(409).json({ error: 'Pricing has changed. Review the updated total and check out again.' });
+    }
+
     // Confirm the uploaded object actually exists in Spaces before creating
     // an order + Stripe session against it — otherwise a customer could
     // check out on a file_key from a prior session that was never uploaded
@@ -612,7 +601,6 @@ router.post('/checkout', checkoutLimiter, async (req, res, next) => {
       }
       throw headErr;
     }
-    const shippingCents = delivery === 'ship' ? s.shipping_flat_cents : 0;
 
     // Layout stashed at compose time (builder sheets); null for uploads.
     let layoutJson = null;
@@ -640,7 +628,7 @@ router.post('/checkout', checkoutLimiter, async (req, res, next) => {
         (customer_name, customer_email, customer_phone, user_id, length_ft, width_in, tier, price_cents, shipping_cents,
          delivery, ship_address, file_key, file_width_px, file_height_px, note, attested, layout, white_bg_flag)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`,
-      [customerName, customerEmail, customerPhone, userId, Math.ceil(Number(length_ft)), widthIn, tier, cents, shippingCents,
+      [customerName, customerEmail, customerPhone, userId, ft, widthIn, tier, cents, shippingCents,
        delivery, ship_address ? JSON.stringify(ship_address) : null,
        file_key, fileWidthPx, fileHeightPx, note || null, attested === true, layoutJson, whiteBgFlag],
     );
@@ -655,7 +643,7 @@ router.post('/checkout', checkoutLimiter, async (req, res, next) => {
       price_data: {
         currency: 'usd',
         product_data: {
-          name: `DTF Gang Sheet ${widthIn}in × ${Math.ceil(Number(length_ft))} ft — ${tierLabel}`,
+          name: `DTF Gang Sheet ${widthIn}in × ${ft} ft — ${tierLabel}`,
           // Live copy — `s` (settings) is already loaded above for pricing,
           // so this reflects the same cutoffs /config and the emails show.
           description: tierPromises(s)[tier],
@@ -1065,8 +1053,7 @@ const adminGuard = [authenticate, adminOnly];
 // The shop_* columns are retired (the switch moved to shop_status), so
 // keep them out of the admin settings payload.
 function adminSettingsOut(row) {
-  const { shop_closed, shop_reopens_on, shop_closed_note, ...rest } = row;
-  return rest;
+  return Object.fromEntries(SETTINGS_FIELDS.map(([key]) => [key, row[key]]));
 }
 
 router.get('/admin/settings', ...adminGuard, async (req, res, next) => {
@@ -1080,18 +1067,9 @@ router.get('/admin/settings', ...adminGuard, async (req, res, next) => {
 // no string-interpolation-of-a-column-name injection surface, only
 // parameterized values.
 const SETTINGS_FIELDS = [
-  ['rate_standard_cents', (v) => Number.isInteger(v) && v >= 0],
-  ['rate_rush_cents', (v) => Number.isInteger(v) && v >= 0],
-  ['rate_hot_rush_cents', (v) => Number.isInteger(v) && v >= 0],
   ['cutoff_rush', (v) => typeof v === 'string' && /^\d{2}:\d{2}$/.test(v)],
   ['cutoff_hot_rush', (v) => typeof v === 'string' && /^\d{2}:\d{2}$/.test(v)],
-  ['rate_34_standard_cents', (v) => Number.isInteger(v) && v >= 0],
-  ['rate_34_rush_cents', (v) => Number.isInteger(v) && v >= 0],
-  ['rate_34_hot_rush_cents', (v) => Number.isInteger(v) && v >= 0],
   ['width_34_active', (v) => typeof v === 'boolean'],
-  ['rate_12_standard_cents', (v) => Number.isInteger(v) && v >= 0],
-  ['rate_12_rush_cents', (v) => Number.isInteger(v) && v >= 0],
-  ['rate_12_hot_rush_cents', (v) => Number.isInteger(v) && v >= 0],
   ['width_12_active', (v) => typeof v === 'boolean'],
   ['min_ft', (v) => Number.isInteger(v) && v >= 1 && v <= 40],
   ['max_ft', (v) => Number.isInteger(v) && v >= 1 && v <= 40],
@@ -1104,6 +1082,9 @@ const SETTINGS_FIELDS = [
 router.patch('/admin/settings', ...adminGuard, async (req, res, next) => {
   try {
     const body = req.body || {};
+    if (Object.keys(body).some(key => key.startsWith('rate_'))) {
+      return res.status(409).json({ error: 'Roll prices have moved to Shop Pricing. Refresh the page before saving.' });
+    }
     const setClauses = [];
     const values = [];
     for (const [field, isValid] of SETTINGS_FIELDS) {

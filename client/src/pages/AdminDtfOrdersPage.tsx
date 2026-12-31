@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Loader2, Download, RefreshCw, ChevronDown, ChevronUp, Send, Eye, X, PenSquare, Mail, Printer } from 'lucide-react';
@@ -225,20 +225,11 @@ export default function AdminDtfOrdersPage() {
 }
 
 /* ────────────────────────────────────────────────────────────────────── */
-/*  Pricing & turnaround settings — mirrors gang_sheet_store_settings       */
+/*  Roll availability & shipping — mirrors gang_sheet_store_settings       */
 /* ────────────────────────────────────────────────────────────────────── */
 
 type SettingsRow = {
-  rate_standard_cents: number;
-  rate_rush_cents: number;
-  rate_hot_rush_cents: number;
-  rate_34_standard_cents: number;
-  rate_34_rush_cents: number;
-  rate_34_hot_rush_cents: number;
   width_34_active: boolean;
-  rate_12_standard_cents: number;
-  rate_12_rush_cents: number;
-  rate_12_hot_rush_cents: number;
   width_12_active: boolean;
   cutoff_rush: string;      // 'HH:MM:SS' (Postgres TIME, as text)
   cutoff_hot_rush: string;
@@ -255,16 +246,7 @@ type SettingsRow = {
 // time. Keeps every keystroke (including a mid-edit "12." or "") a valid
 // render instead of fighting a numeric useState.
 type SettingsForm = {
-  rate_standard: string;   // dollars
-  rate_rush: string;
-  rate_hot_rush: string;
-  rate_34_standard: string;
-  rate_34_rush: string;
-  rate_34_hot_rush: string;
   width_34_active: boolean;
-  rate_12_standard: string;
-  rate_12_rush: string;
-  rate_12_hot_rush: string;
   width_12_active: boolean;
   cutoff_rush: string;     // 'HH:MM' (type="time" shape)
   cutoff_hot_rush: string;
@@ -288,16 +270,7 @@ function toHHMM(t: string): string {
 
 function settingsToForm(s: SettingsRow): SettingsForm {
   return {
-    rate_standard: centsToDollarStr(s.rate_standard_cents),
-    rate_rush: centsToDollarStr(s.rate_rush_cents),
-    rate_hot_rush: centsToDollarStr(s.rate_hot_rush_cents),
-    rate_34_standard: centsToDollarStr(s.rate_34_standard_cents),
-    rate_34_rush: centsToDollarStr(s.rate_34_rush_cents),
-    rate_34_hot_rush: centsToDollarStr(s.rate_34_hot_rush_cents),
     width_34_active: s.width_34_active,
-    rate_12_standard: centsToDollarStr(s.rate_12_standard_cents),
-    rate_12_rush: centsToDollarStr(s.rate_12_rush_cents),
-    rate_12_hot_rush: centsToDollarStr(s.rate_12_hot_rush_cents),
     width_12_active: s.width_12_active,
     cutoff_rush: toHHMM(s.cutoff_rush),
     cutoff_hot_rush: toHHMM(s.cutoff_hot_rush),
@@ -355,24 +328,10 @@ function SettingsCard() {
 
   async function handleSave() {
     if (!form) return;
-    const rateStandardCents = dollarsToCents(form.rate_standard);
-    const rateRushCents = dollarsToCents(form.rate_rush);
-    const rateHotRushCents = dollarsToCents(form.rate_hot_rush);
-    const rate34StandardCents = dollarsToCents(form.rate_34_standard);
-    const rate34RushCents = dollarsToCents(form.rate_34_rush);
-    const rate34HotRushCents = dollarsToCents(form.rate_34_hot_rush);
-    const rate12StandardCents = dollarsToCents(form.rate_12_standard);
-    const rate12RushCents = dollarsToCents(form.rate_12_rush);
-    const rate12HotRushCents = dollarsToCents(form.rate_12_hot_rush);
     const shippingFlatCents = dollarsToCents(form.shipping_flat);
     const minFt = intOrNull(form.min_ft);
     const maxFt = intOrNull(form.max_ft);
-    if (
-      rateStandardCents === null || rateRushCents === null || rateHotRushCents === null
-      || rate34StandardCents === null || rate34RushCents === null || rate34HotRushCents === null
-      || rate12StandardCents === null || rate12RushCents === null || rate12HotRushCents === null
-      || shippingFlatCents === null || minFt === null || maxFt === null
-    ) {
+    if (shippingFlatCents === null || minFt === null || maxFt === null) {
       toast.error('Check your inputs — some values look invalid');
       return;
     }
@@ -382,16 +341,7 @@ function SettingsCard() {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({
-          rate_standard_cents: rateStandardCents,
-          rate_rush_cents: rateRushCents,
-          rate_hot_rush_cents: rateHotRushCents,
-          rate_34_standard_cents: rate34StandardCents,
-          rate_34_rush_cents: rate34RushCents,
-          rate_34_hot_rush_cents: rate34HotRushCents,
           width_34_active: form.width_34_active,
-          rate_12_standard_cents: rate12StandardCents,
-          rate_12_rush_cents: rate12RushCents,
-          rate_12_hot_rush_cents: rate12HotRushCents,
           width_12_active: form.width_12_active,
           cutoff_rush: form.cutoff_rush,
           cutoff_hot_rush: form.cutoff_hot_rush,
@@ -422,7 +372,7 @@ function SettingsCard() {
         onClick={() => setOpen((v) => !v)}
         className="flex w-full items-center justify-between px-4 py-3 text-left"
       >
-        <span className="font-display text-sm font-bold text-gray-900">Pricing &amp; turnaround settings</span>
+        <span className="font-display text-sm font-bold text-gray-900">Roll availability, turnaround &amp; shipping</span>
         {open ? <ChevronUp className="h-4 w-4 text-gray-400" /> : <ChevronDown className="h-4 w-4 text-gray-400" />}
       </button>
       {open && (
@@ -431,35 +381,11 @@ function SettingsCard() {
           {isError && <p className="text-sm text-red-600">Couldn&apos;t load settings.</p>}
           {form && (
             <div className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <label className={labelCls}>
-                  Standard rate ($/ft)
-                  <input
-                    type="number" step="0.01" min="0" value={form.rate_standard}
-                    onChange={(e) => patch({ rate_standard: e.target.value })}
-                    className={inputCls} style={{ fontSize: '16px' }}
-                  />
-                </label>
-                <label className={labelCls}>
-                  Rush rate ($/ft)
-                  <input
-                    type="number" step="0.01" min="0" value={form.rate_rush}
-                    onChange={(e) => patch({ rate_rush: e.target.value })}
-                    className={inputCls} style={{ fontSize: '16px' }}
-                  />
-                </label>
-                <label className={labelCls}>
-                  Hot rush rate ($/ft)
-                  <input
-                    type="number" step="0.01" min="0" value={form.rate_hot_rush}
-                    onChange={(e) => patch({ rate_hot_rush: e.target.value })}
-                    className={inputCls} style={{ fontSize: '16px' }}
-                  />
-                </label>
-              </div>
-
-              {/* 12" roll, same shape as the 34" block below: its own
-                  rates and its own on/off switch. */}
+              <p className="text-sm text-gray-700">
+                Manage roll prices and supplier costs in{' '}
+                <Link to="/admin?section=instant-quote-pricing" className="font-semibold text-orange-700 underline">Shop Pricing</Link>.
+                Some widths and turnaround options may need a quote until costs are confirmed.
+              </p>
               <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
                 <label className="flex items-center gap-2 text-xs font-semibold text-gray-700">
                   <input
@@ -472,37 +398,8 @@ function SettingsCard() {
                   Turn this off and the store stops selling 12&quot; — the builder drops it
                   from the width picker and checkout rejects a 12&quot; upload.
                 </p>
-                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <label className={labelCls}>
-                    12&quot; standard ($/ft)
-                    <input
-                      type="number" step="0.01" min="0" value={form.rate_12_standard}
-                      onChange={(e) => patch({ rate_12_standard: e.target.value })}
-                      className={inputCls} style={{ fontSize: '16px' }}
-                    />
-                  </label>
-                  <label className={labelCls}>
-                    12&quot; rush ($/ft)
-                    <input
-                      type="number" step="0.01" min="0" value={form.rate_12_rush}
-                      onChange={(e) => patch({ rate_12_rush: e.target.value })}
-                      className={inputCls} style={{ fontSize: '16px' }}
-                    />
-                  </label>
-                  <label className={labelCls}>
-                    12&quot; hot rush ($/ft)
-                    <input
-                      type="number" step="0.01" min="0" value={form.rate_12_hot_rush}
-                      onChange={(e) => patch({ rate_12_hot_rush: e.target.value })}
-                      className={inputCls} style={{ fontSize: '16px' }}
-                    />
-                  </label>
-                </div>
               </div>
 
-              {/* 34" roll. Its own rates, not a multiplier on the 22"
-                  ladder — the two are separate vendor SKUs whose prices
-                  move independently. */}
               <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
                 <label className="flex items-center gap-2 text-xs font-semibold text-gray-700">
                   <input
@@ -515,32 +412,6 @@ function SettingsCard() {
                   Turn this off and the store stops selling 34&quot; — the builder drops it
                   from the width picker and checkout rejects a 34&quot; upload.
                 </p>
-                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <label className={labelCls}>
-                    34&quot; standard ($/ft)
-                    <input
-                      type="number" step="0.01" min="0" value={form.rate_34_standard}
-                      onChange={(e) => patch({ rate_34_standard: e.target.value })}
-                      className={inputCls} style={{ fontSize: '16px' }}
-                    />
-                  </label>
-                  <label className={labelCls}>
-                    34&quot; rush ($/ft)
-                    <input
-                      type="number" step="0.01" min="0" value={form.rate_34_rush}
-                      onChange={(e) => patch({ rate_34_rush: e.target.value })}
-                      className={inputCls} style={{ fontSize: '16px' }}
-                    />
-                  </label>
-                  <label className={labelCls}>
-                    34&quot; hot rush ($/ft)
-                    <input
-                      type="number" step="0.01" min="0" value={form.rate_34_hot_rush}
-                      onChange={(e) => patch({ rate_34_hot_rush: e.target.value })}
-                      className={inputCls} style={{ fontSize: '16px' }}
-                    />
-                  </label>
-                </div>
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
