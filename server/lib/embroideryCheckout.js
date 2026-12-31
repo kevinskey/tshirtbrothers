@@ -30,3 +30,20 @@ export async function attachCheckout(db, sessions, row, session, depositCents = 
   await sessions.expire(session.id);
   return false;
 }
+
+// Digitizing is due in full, including credits, plus half the remaining work.
+// Use the same calculation for email, legacy links and Stripe Checkout.
+export function embroideryDepositCents(request) {
+  const lines = Array.isArray(request.price_breakdown)
+    ? request.price_breakdown : JSON.parse(request.price_breakdown || '[]');
+  const setup = Math.max(0, lines
+    .filter(line => ['digitizing', 'digitizing_deposit'].includes(line.key))
+    .reduce((sum, line) => sum + Number(line.retailCents || 0), 0));
+  return setup + Math.round(Math.max(0, request.quote_cents - setup) / 2);
+}
+
+// The access token authenticates the customer. This value identifies the
+// approved quote and stays stable when a checkout opens or expires.
+export function embroideryRevision(request) {
+  return [new Date(request.quoted_at).getTime(), request.quote_cents, embroideryDepositCents(request)].join('-');
+}

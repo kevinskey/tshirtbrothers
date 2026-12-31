@@ -1,76 +1,72 @@
-// Post-payment landing for an embroidery request. Stripe's success_url
-// points here with the request id + access token; the page confirms the fee
-// landed (webhook race: payment can take a few seconds to register, hence
-// the gentle poll) and tells the customer what happens next.
 import { useEffect, useState } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
 import Seo from '@/components/Seo';
-import { Check, Loader2 } from 'lucide-react';
+import { embroideryStatus, type Notice } from '@/lib/embroideryStatus';
+import { Check, CircleAlert, Loader2 } from 'lucide-react';
 
-interface RequestStatus {
-  id: number;
-  status: string;
-  digitization_paid_at: string | null;
-  stitch_count: number | null;
-  quote_cents: number | null;
-}
+const unavailable: Notice = {
+  title: 'Unable to confirm your request', tone: 'attention',
+  detail: 'Check the link or contact the shop. If you just checked out, please don’t pay again.',
+};
 
 export default function EmbroideryThanksPage() {
   const { id } = useParams();
   const [params] = useSearchParams();
-  const token = params.get('t') || '';
-  const [req, setReq] = useState<RequestStatus | null>(null);
-  const [tries, setTries] = useState(0);
+  const token = params.get('t');
+  const checkout = params.get('checkout');
+  return <StatusPage key={JSON.stringify([id, token, checkout])} id={id} token={token} checkout={checkout} />;
+}
+
+function StatusPage({ id, token, checkout }: { id?: string; token: string | null; checkout: string | null }) {
+  const [notice, setNotice] = useState<Notice>({ title: 'Checking your request…', detail: '', tone: 'waiting' });
 
   useEffect(() => {
-    let cancelled = false;
-    const load = async () => {
+    if (!id || !token) { setNotice(unavailable); return; }
+    const endpoint = `/api/embroidery/requests/${id}/status?t=${encodeURIComponent(token)}`;
+    const controller = new AbortController();
+    let timer: number;
+    async function load(tries: number) {
       try {
-        const res = await fetch(`/api/embroidery/requests/${id}/status?t=${encodeURIComponent(token)}`);
-        if (!res.ok) return;
-        const data = await res.json();
-        if (!cancelled) setReq(data);
-      } catch { /* poll will retry */ }
-    };
-    load();
-    // Webhook race: Stripe redirects before checkout.session.completed is
-    // processed, so "awaiting_payment" right after paying is normal for a
-    // few seconds. Poll briefly rather than alarming anyone.
-    if (!req?.digitization_paid_at && tries < 10) {
-      const t = setTimeout(() => setTries((n) => n + 1), 2000);
-      return () => { cancelled = true; clearTimeout(t); };
+        const res = await fetch(endpoint, {
+          cache: 'no-store', signal: controller.signal,
+        });
+        if (!res.ok) throw new Error('Status unavailable');
+        const result = embroideryStatus(await res.json(), checkout);
+        if (controller.signal.aborted) return;
+        if (result.tone !== 'waiting') { window.clearTimeout(timeout); setNotice(result); return; }
+        if (tries >= 10) {
+          window.clearTimeout(timeout);
+          setNotice({ title: 'Payment confirmation pending', tone: 'attention',
+            detail: 'We haven’t verified payment for request #' + id + '. Please contact us before trying another payment.' });
+          return;
+        }
+        setNotice(result);
+        timer = window.setTimeout(() => load(tries + 1), 2000);
+      } catch {
+        window.clearTimeout(timeout);
+        if (!controller.signal.aborted) setNotice(unavailable);
+      }
     }
-    return () => { cancelled = true; };
-  }, [id, token, tries, req?.digitization_paid_at]);
-
-  // Paid the fee, or brought a stitch file (ready_to_quote, no fee owed).
-  const paid = !!req?.digitization_paid_at || req?.status === 'ready_to_quote';
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+      window.clearTimeout(timer);
+      setNotice(unavailable);
+    }, 35000);
+    load(0);
+    return () => { controller.abort(); window.clearTimeout(timer); window.clearTimeout(timeout); };
+  }, [id, token, checkout]);
 
   return (
     <div className="mx-auto max-w-xl px-4 py-16 text-center">
-      <Seo path="/embroidery/thanks" title="Embroidery Request Received — T-Shirt Brothers" description="Your digitization is underway." />
-      {paid ? (
-        <>
-          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-green-100">
-            <Check className="h-7 w-7 text-green-600" aria-hidden />
-          </div>
-          <h1 className="text-2xl font-bold">You&rsquo;re in the queue</h1>
-          <p className="mt-3 text-sm text-gray-600">
-            {req?.status === 'ready_to_quote'
-              ? <>Stitch file received for request #{req?.id} — no digitizing fee, you already did that part. We&rsquo;ll review it and your quote lands in your inbox shortly.</>
-              : <>Digitization fee received for request #{req?.id}. We&rsquo;re converting your artwork into a stitch file now — your quote (stitching + garment) will land in your inbox as soon as it&rsquo;s done. A receipt is on the way from Stripe.</>}
-          </p>
-        </>
-      ) : (
-        <>
-          <Loader2 className="mx-auto mb-4 h-8 w-8 animate-spin text-gray-400" aria-hidden />
-          <h1 className="text-xl font-semibold">Confirming your payment…</h1>
-          <p className="mt-3 text-sm text-gray-600">
-            This usually takes a few seconds. If this page doesn&rsquo;t update,
-            your card was still charged only once — email us and we&rsquo;ll sort it.
-          </p>
-        </>
-      )}
+      <Seo noindex path="/embroidery/thanks" title="Embroidery Request — T-Shirt Brothers" description="Check the status of your embroidery request." />
+      <div role="status">
+        {notice.tone === 'waiting' ? <Loader2 className="mx-auto mb-4 h-8 w-8 animate-spin text-gray-400" aria-hidden />
+          : notice.tone === 'attention' ? <CircleAlert className="mx-auto mb-4 h-10 w-10 text-amber-600" aria-hidden />
+          : <Check className="mx-auto mb-4 h-14 w-14 rounded-full bg-green-100 p-3 text-green-600" aria-hidden />}
+        <h1 className="text-2xl font-bold">{notice.title}</h1>
+        <p className="mt-3 text-sm text-gray-600">{notice.detail}</p>
+      </div>
+      {notice.tone === 'attention' && <a className="mt-4 block font-semibold underline" href="mailto:info@tshirtbrothers.com">Email the shop</a>}
       <Link to="/" className="mt-8 inline-block text-sm text-gray-500 underline">Back to T-Shirt Brothers</Link>
     </div>
   );

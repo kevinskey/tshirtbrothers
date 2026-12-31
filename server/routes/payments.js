@@ -1,3 +1,4 @@
+import { claimEmbroideryPayment } from '../lib/embroideryPayment.js';
 import { Router } from 'express';
 import Stripe from 'stripe';
 import crypto from 'crypto';
@@ -1689,32 +1690,28 @@ async function handleCheckoutSessionCompleted(session) {
     }
   }
 
-  // Embroidery digitization fee ($25) — the gate on the embroidery quote
-  // path. Payment flips the request to 'paid', spawns a row in the admin
-  // digitizing tracker (embroidery_jobs) so the shop works in the tool it
-  // already has, and emails both sides. Same replay-safety posture as the
-  // gang-sheet branch: only act when Stripe says paid, and the UPDATE's
-  // status guard makes webhook replays no-ops.
+  // Do not start production on a stale Checkout, even if Stripe confirms
+  // that it collected money. The shop must reconcile those receipts.
   const embroideryRequestId = session.metadata?.embroideryRequestId;
-
-  // 50% quote deposit (estimate-first flow, 2026-10-06): acceptance is the
-  // deposit. It also covers the digitizing fee, so digitization_paid_at is
-  // stamped here too and the digitizing job is spawned — the deposit is
-  // what green-lights the work. Replay-safe via the deposit_paid_at guard.
-  if (embroideryRequestId && session.metadata?.embroideryDeposit === '1') {
-    if (session.payment_status && session.payment_status !== 'paid') return;
+  let embroideryRequest;
+  if (embroideryRequestId) {
     try {
-      const { rows } = await pool.query(
-        `UPDATE embroidery_requests
-           SET status = 'accepted', deposit_paid_at = NOW(),
-               digitization_paid_at = COALESCE(digitization_paid_at, NOW()),
-               updated_at = NOW()
-         WHERE id = $1 AND deposit_paid_at IS NULL
-         RETURNING *`,
-        [embroideryRequestId],
-      );
-      if (!rows[0]) return; // replay, already handled
-      const request = rows[0];
+      const result = await claimEmbroideryPayment(pool, session);
+      if (result.outcome === 'reconcile') {
+        console.error('[Stripe Webhook] Embroidery payment requires reconciliation', result.details);
+        await recordActivity({event:'embroidery_payment_mismatch', data:result.details});
+      }
+      if (result.outcome !== 'claimed') return;
+      embroideryRequest = result.request;
+    } catch (err) {
+      console.error('[Stripe Webhook] Cannot reconcile embroidery payment for ' + session.id, err);
+      return;
+    }
+  }
+
+  if (embroideryRequest && session.metadata.embroideryDeposit === '1') {
+    const request = embroideryRequest;
+    try {
       if (!request.embroidery_job_id) {
         try {
           const job = await pool.query(
@@ -1722,7 +1719,7 @@ async function handleCheckoutSessionCompleted(session) {
              VALUES ($1, $2, $3) RETURNING id`,
             [
               `Request #${request.id} — ${request.customer_name}`,
-              `Deposit paid — digitize now. Size: ${request.desired_size}. Placement: ${request.placement}${request.placement_note ? ' (' + request.placement_note + ')' : ''}. Garment: ${request.garment_mode === 'own' ? 'customer-supplied' : request.garment_choice}.${request.notes ? ' Notes: ' + request.notes : ''}`,
+              `Deposit paid — review the approved quote and stitch files before production. Size: ${request.desired_size}. Placement: ${request.placement}${request.placement_note ? ' (' + request.placement_note + ')' : ''}. Garment: ${request.garment_mode === 'own' ? 'customer-supplied' : request.garment_choice}.${request.notes ? ' Notes: ' + request.notes : ''}`,
               request.artwork_url,
             ],
           );
@@ -1748,27 +1745,9 @@ async function handleCheckoutSessionCompleted(session) {
     return;
   }
 
-  if (embroideryRequestId) {
-    if (session.payment_status && session.payment_status !== 'paid') return;
+  if (embroideryRequest) {
+    const request = embroideryRequest;
     try {
-      const { rows } = await pool.query(
-        `UPDATE embroidery_requests
-           SET status = CASE WHEN status = 'quoted' THEN 'ready_to_quote' ELSE 'paid' END,
-               digitization_paid_at = NOW(), digitization_paid_cents = $2, updated_at = NOW()
-         WHERE id = $1 AND status IN ('awaiting_payment','ready_to_quote','quoted')
-           AND digitization_paid_at IS NULL
-         RETURNING *`,
-        [embroideryRequestId, session.amount_total ?? null],
-      );
-      if (!rows[0]) {
-        const { rows: existing } = await pool.query(
-          'SELECT id, status FROM embroidery_requests WHERE id = $1', [embroideryRequestId]);
-        if (existing[0] && existing[0].status !== 'awaiting_payment') return; // replay, already handled
-        console.error(`[Stripe Webhook] embroidery_request ${embroideryRequestId} missing — session ${session.id}; MONEY RECEIVED, investigate`);
-        return;
-      }
-      const request = rows[0];
-
       // Spawn the digitizing job. Failure here must not eat the payment
       // record — the request is already marked paid above.
       try {

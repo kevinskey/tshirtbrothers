@@ -28,6 +28,7 @@ import deepseekRouter from './routes/deepseek.js';
 import gangsheetRouter from './routes/gangsheet.js';
 import gangsheetStoreRouter from './routes/gangsheetStore.js';
 import embroideryRouter from './routes/embroidery.js';
+import { embroideryIntakeJson } from './lib/embroideryIntake.js';
 import stitchEstimatorRouter from './routes/stitchEstimator.js';
 import mockupsRouter from './routes/mockups.js';
 import storesRouter from './routes/stores.js';
@@ -120,6 +121,8 @@ app.use('/api/mail/inbound/resend', express.raw({ type: '*/*', limit: '5mb' }), 
  */
 app.use(['/api/admin/mockups', '/api/mockups'], express.json({ limit: '64mb' }));
 
+// Parse embroidery attachments before the smaller default JSON parser.
+app.post(['/api/embroidery/requests', '/api/admin/embroidery/requests'], embroideryIntakeJson);
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 
