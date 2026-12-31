@@ -794,6 +794,7 @@ export interface QuotePriceBreakdown {
     subtotal: number;
   };
   gang_sheet: {
+    roll_width_in: number;
     graphic_width_in: number;
     graphic_height_in: number;
     copies_across: number;

@@ -299,7 +299,7 @@ function Totals({ result, quantity, perFoot }: { result: Estimate; quantity: num
           The cost floor adds <strong>{money(result.floorCents - result.listCents)}</strong> to the list price to meet the margin target.
         </p>
       )}
-      {result.totalCents > Math.max(result.floorCents,result.listCents) && <p className={help}>The previous length sets the minimum so a longer sheet never costs less.</p>}
+      {result.totalCents > Math.max(result.floorCents,result.listCents) && <p className={help}>The total matches a shorter sheet or slower turnaround so extra length or faster service never costs less.</p>}
       {result.purchase && <details className="space-y-2 text-sm">
         <summary className="cursor-pointer font-semibold">KolorMatrix costs · {money(result.purchase.totalCents)}</summary>
         <PurchaseRows purchase={result.purchase}/>

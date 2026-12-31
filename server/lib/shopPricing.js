@@ -138,7 +138,7 @@ export function quote(config, job) {
   if (id === 'screen' && q < 24) return manual('Screen printing starts at 24. Try DTF for a smaller order.');
   const km = config.kolormatrix;
   const supplies = supplierCost(km,id,job.glitter === true);
-  const order = feet => filmPurchase(km,[{service:id,feet,speed}]);
+  const order = (feet, level = tier) => filmPurchase(km,[{service:id,feet,speed:SPEEDS[level]}]);
   const film = outsourced(id) ? order(q) : null;
   if (supplies.blocked || film?.error || film?.paused)
     return manual('Please confirm availability and price with our team for this order.');
@@ -150,11 +150,20 @@ export function quote(config, job) {
   const base = cents(roll(id) ? s.rates[tier] * q : quantityTotal(s.rates,q));
   // Only product choices cross the public API. Add-on rates come from the shop.
   const options = vinyl(id)
-    ? (amount(job.vinylColors ?? 1,'Vinyl colors',6,1,true)-1)*r.extraColor + (job.glitter === true ? r.glitter : 0)
+    ? (amount(job.vinylColors ?? 1,'Vinyl colors',6,1,true)-1)*r.extraColor
     : (id === 'mug' || id === 'tumbler') && job.personalize === true ? r.giftName : 0;
-  const extras = cents(q * ((screens-1)*r.screenPrint + stitchExtra + options + amount(job.extra ?? 0,'Extra price')));
+  const extraPerUnit = (screens-1)*r.screenPrint + stitchExtra + options + amount(job.extra ?? 0,'Extra price');
+  const extras = cents(q * extraPerUnit);
   const min = vinyl(id) && job.standalone === false ? 0 : cents(s.minimum);
-  const production = Math.max(min, base + extras);
+  // Glitter is an upgrade per piece, even for standalone orders at the minimum.
+  const glitterCents = vinyl(id) && job.glitter === true ? cents(q * r.glitter) : 0;
+  // The non-glitter price may itself be set by a margin floor. Preserve
+  // that base before adding glitter, then check the actual glitter costs
+  // below. Independently stocked glitter can still sell if plain HTV is off.
+  const plain = glitterCents ? quote(config, {...job, glitter:false}) : null;
+  const plainBase = plain && !plain.quoteRequired
+    ? plain.totalCents - plain.rushCents - plain.setupCents : 0;
+  const production = Math.max(min, base + extras, plainBase) + glitterCents;
   const rushCents = roll(id) ? 0 : Math.round(production * [0,r.nextDay,r.sameDay][tier] / 100 + 1e-7);
   const setupCents = cents(amount(job.once ?? 0,'One-time price') + (screens-1)*r.screenSetup + units*r.digitize);
   const listCents = production + rushCents + setupCents;
@@ -162,25 +171,32 @@ export function quote(config, job) {
   const minutes = s.minutes + (screens-1)*r.screenMinutes + amount(job.extraMinutes ?? 0,'Extra minutes');
   const hours = q * stitchCount / r.spm / 60;
   const other = (supplies.screenCost ?? s.setupCost) * screens + s.handling + amount(job.onceCost ?? 0,'One-time cost')
-    + (tier ? amount(job.rushCost ?? 0,'Rush cost') : 0) + units*r.digitizeCost;
-  const cost = (quantity, purchase) => {
+    + units*r.digitizeCost;
+  const rushCost = tier ? amount(job.rushCost ?? 0,'Rush cost') : 0;
+  const cost = (quantity, purchase, level = tier) => {
     // Film is an order amount. Pickup is a single charge and never receives
     // a volume discount, purchase allowance or spoilage factor.
     const filmCost = purchase ? (purchase.totalCents-purchase.pickupCents)/100 : 0;
     const materials = (perUnit*quantity + filmCost)*(1+s.waste/100);
     const labor = (minutes*quantity + s.setupMinutes) * r.labor/60;
-    return cents(materials + labor + hours*r.machine + other) + (purchase?.pickupCents ?? 0);
+    return cents(materials + labor + hours*r.machine + other + (level ? rushCost : 0)) + (purchase?.pickupCents ?? 0);
   };
   const costCents = cost(q,film);
   const floor = n => Math.ceil((n + 100*r.fixed) / (1-(r.card+s.target)/100) - 1e-7);
   const floorCents = floor(costCents);
   let totalCents = Math.max(floorCents, listCents);
-  // A whole-order discount or 1-foot rush exception must not make a longer
-  // sheet cheaper in total. Compare only earlier, actually priced lengths.
-  if (film && (film.discountPct || tier===1)) {
-    for(let feet=1;feet<q;feet++) {
-      const prev = order(feet);
-      if (!prev.error && !prev.paused) totalCents=Math.max(totalCents,floor(cost(feet,prev)));
+  // Discounts and one-foot exceptions can invert the final price across
+  // speeds or lengths. Compare all eligible shorter/slower options (at
+  // most 3 × 20) without changing the actual purchase or its cost.
+  if (roll(id)) {
+    for (let level = 0; level <= tier; level++) {
+      for (let feet = film ? 1 : q; feet <= q; feet++) {
+        if (level === tier && feet === q) continue;
+        const prev = film ? order(feet,level) : null;
+        if (prev?.error || prev?.paused) continue;
+        const previousList = Math.max(min,cents(s.rates[level]*feet) + cents(feet*extraPerUnit)) + setupCents;
+        totalCents = Math.max(totalCents, previousList, floor(cost(feet,prev,level)));
+      }
     }
   }
   if (!Number.isSafeInteger(totalCents) || totalCents > 99999999) return manual('Please contact us for a custom price.');
