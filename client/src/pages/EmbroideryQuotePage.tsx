@@ -292,7 +292,7 @@ export default function EmbroideryQuotePage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: name.trim(), email: email.trim(), phone: phone.trim() || undefined,
-          designs: artMode === 'image' && designs.length > 0
+          designs: designs.length > 0
             ? designs.map((d) => ({ imageBase64: d.base64, filename: d.fileName }))
             : undefined,
           stitchFileBase64: artMode === 'stitch' ? stitchFileBase64 : undefined,
