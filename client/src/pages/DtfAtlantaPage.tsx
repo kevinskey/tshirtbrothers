@@ -3,7 +3,7 @@ import Layout from '@/components/layout/Layout';
 import Seo from '@/components/Seo';
 import GoogleRatingChip from '@/components/GoogleRatingChip';
 import { BUSINESS, LOCATION } from '@/data/businessFacts';
-import { dtfWidths, sheetCents, sheetLabel, startingSheet, useDtfConfig } from '@/lib/dtfStorePricing';
+import { dtfWidths, quoteOnly, sheetCents, sheetLabel, startingSheet, useDtfConfig } from '@/lib/dtfStorePricing';
 import { Clock, MapPin, Ruler, Truck, CheckCircle2, Phone } from 'lucide-react';
 
 // Read totals from the same endpoint used by checkout. Multiplying a
@@ -16,7 +16,7 @@ export default function DtfAtlantaPage() {
   const rolls = dtfWidths(config);
   const from = startingSheet(config);
   const priceLabel = from === null ? 'Gang sheets by the foot' : `from ${money(from)} per sheet`;
-  const widthLabel = listJoin(rolls.map(w => `${w.in}″`));
+  const widthLabel = listJoin(rolls.map(w => `${w.in}″${quoteOnly(w) ? ' by request' : ''}`));
   const shipping = config ? `Flat ${money(config.shipping_flat_cents)} US shipping.` : 'See shipping at checkout.';
   const lengths = config
     ? [...new Set([config.min_ft, 2, 5, 10, 20, config.max_ft])]
@@ -25,7 +25,7 @@ export default function DtfAtlantaPage() {
   const standardTotals = rolls.flatMap(w => lengths.map(ft => sheetCents(w, ft, 'standard')))
     .filter((value): value is number => value !== null);
   const range = config ? `Choose ${config.min_ft}–${config.max_ft} whole feet of film.` : 'Choose whole feet of film.';
-  const timing = config
+  const timing = config && !config.closure?.closed && rolls.some(w => !quoteOnly(w))
     ? `${config.promises.standard}. ${config.promises.rush}. ${config.promises.hot_rush}. Rush tiers run Monday through Friday on eligible widths.`
     : 'Check available speeds for your sheet size on the order page.';
   const faq = [

@@ -1,3 +1,4 @@
+import { filmPurchase, outsourced, supplierCost } from './kolorMatrix.js';
 import { DEFAULT_PRICING } from './shopPricingDefaults.js';
 
 export const QUANTITIES = [1, 6, 12, 24, 50, 100];
@@ -38,12 +39,54 @@ function ratesAreValid(rates, template, label, perFoot = false) {
   }
 }
 
+function validateSupplier(km) {
+  const template = DEFAULT_PRICING.kolormatrix;
+  const bool = v => requireValue(typeof v === 'boolean', 'Check supplier availability.');
+  const cost = v => { if (v !== null) amount(v,'Supplier rate',100000,0.0001); };
+  sameFields(km,template,'supplier');
+  bool(km.available);
+  bool(km.dtfAvailable);
+  amount(km.pickupFee,'Pickup fee');
+  amount(km.purchasePct,'Purchase allowance',100);
+  requireValue(Array.isArray(km.discounts) && km.discounts.length <= 12, 'Include at most 12 discount tiers.');
+  let threshold = 0, percent = 0;
+  for (const tier of km.discounts) {
+    sameFields(tier,template.discounts[0],'discount tier');
+    amount(tier.threshold,'Discount minimum',1000000,0.01);
+    amount(tier.percent,'Discount',100);
+    requireValue(cents(tier.threshold)>threshold && tier.percent>percent && tier.percent<100,
+      'Enter increasing dollar thresholds and increasing discounts below 100%.');
+    threshold = cents(tier.threshold);
+    percent = tier.percent;
+  }
+  for(const key of ['g22','g34']) {
+    const w = km[key];
+    sameFields(w,template[key],key);
+    bool(w.enabled);
+    cost(w.oneFootRush);
+    requireValue([w.costs,w.available].every(a=>Array.isArray(a) && a.length===3),'Each width needs three speeds.');
+    for (const rate of w.costs) cost(rate);
+    for (const flag of w.available) bool(flag);
+  }
+  sameFields(km.supplies,template.supplies,'supplies');
+  for(const [key,item] of Object.entries(km.supplies)) {
+    sameFields(item,template.supplies[key],key);
+    bool(item.available);
+    amount(item.cost,key+' cost',100000,0.0001);
+  }
+  sameFields(km.allocations,template.allocations,'material usage');
+  for(const [key,v] of Object.entries(km.allocations)) {
+    amount(v,key+' usage',key==='screen'?1:1000,0,key==='screen');
+  }
+}
+
 // A complete, versioned document prevents a partially saved price list or a
 // newly added service silently inheriting unrelated cost/margin assumptions.
 export function validatePricing(config) {
   sameFields(config, DEFAULT_PRICING, 'pricing');
   sameFields(config.services, DEFAULT_PRICING.services, 'services');
   sameFields(config.rules, DEFAULT_PRICING.rules, 'rules');
+  validateSupplier(config.kolormatrix);
   const rules = config.rules;
   for (const [k,v] of Object.entries(rules)) {
     if (['spm', 'includedStitches'].includes(k)) amount(v,k,100000,1,true);
@@ -63,11 +106,8 @@ export function validatePricing(config) {
     for (const k of ['waste','target']) amount(service[k],id + ' ' + k,100);
     amount(service.minimum,id + ' minimum');
     requireValue(service.target + rules.card < 100, id + ' margin and card rate must total less than 100%.');
-    if (template.supplierCosts) {
-      requireValue(service.material === null && Array.isArray(service.supplierCosts) &&
-        service.supplierCosts.length === 3, id + ' needs three supplier tiers.');
-      for (const v of service.supplierCosts) if (v !== null) amount(v,id+' supplier cost',100000,0.0001);
-    } else amount(service.material,id + ' material');
+    if (outsourced(id)) requireValue(service.material === null,'Set wide roll costs under KolorMatrix.');
+    else amount(service.material,id + ' material');
   }
   return config;
 }
@@ -96,8 +136,13 @@ export function quote(config, job) {
   if (roll(id) && q > 20) return manual('Ask us about sheets over 20 feet.');
   if (!roll(id) && q >= 250) return manual('Please request a custom quote for 250 or more items.');
   if (id === 'screen' && q < 24) return manual('Screen printing starts at 24. Try DTF for a smaller order.');
-  const material = s.supplierCosts ? s.supplierCosts[tier] : s.material;
-  if (material === null) return manual('Please confirm availability and price with our team for this width and turnaround.');
+  const km = config.kolormatrix;
+  const supplies = supplierCost(km,id,job.glitter === true);
+  const order = feet => filmPurchase(km,[{service:id,feet,speed}]);
+  const film = outsourced(id) ? order(q) : null;
+  if (supplies.blocked || film?.error || film?.paused)
+    return manual('Please confirm availability and price with our team for this order.');
+  const material = (supplies.vinyl ?? s.material ?? 0) + (supplies.paper ?? 0);
   const screens = id === 'screen' ? amount(job.colors ?? 1,'Screen count',60,1,true) : 1;
   const stitchCount = sewing(id) ? amount(job.stitches ?? r.includedStitches,'Stitches',500000,1,true) : 0;
   const units = sewing(id) && job.digitize !== false ? 1 : 0;
@@ -113,18 +158,36 @@ export function quote(config, job) {
   const rushCents = roll(id) ? 0 : Math.round(production * [0,r.nextDay,r.sameDay][tier] / 100 + 1e-7);
   const setupCents = cents(amount(job.once ?? 0,'One-time price') + (screens-1)*r.screenSetup + units*r.digitize);
   const listCents = production + rushCents + setupCents;
-  const materials = (s.blank + material + amount(job.extraCost ?? 0,'Extra cost') + (screens-1)*r.screenInk)*q*(1+s.waste/100);
-  const labor = ((s.minutes + (screens-1)*r.screenMinutes + amount(job.extraMinutes ?? 0,'Extra minutes'))*q + s.setupMinutes) * r.labor/60;
+  const perUnit = s.blank + material + amount(job.extraCost ?? 0,'Extra cost') + (screens-1)*r.screenInk;
+  const minutes = s.minutes + (screens-1)*r.screenMinutes + amount(job.extraMinutes ?? 0,'Extra minutes');
   const hours = q * stitchCount / r.spm / 60;
-  const other = s.setupCost * screens + s.handling + amount(job.onceCost ?? 0,'One-time cost')
+  const other = (supplies.screenCost ?? s.setupCost) * screens + s.handling + amount(job.onceCost ?? 0,'One-time cost')
     + (tier ? amount(job.rushCost ?? 0,'Rush cost') : 0) + units*r.digitizeCost;
-  const costCents = cents(materials + labor + hours*r.machine + other);
-  const floorCents = Math.ceil((costCents + 100*r.fixed) / (1-(r.card+s.target)/100) - 1e-7);
-  const totalCents = Math.max(floorCents, listCents);
+  const cost = (quantity, purchase) => {
+    // Film is an order amount. Pickup is a single charge and never receives
+    // a volume discount, purchase allowance or spoilage factor.
+    const filmCost = purchase ? (purchase.totalCents-purchase.pickupCents)/100 : 0;
+    const materials = (perUnit*quantity + filmCost)*(1+s.waste/100);
+    const labor = (minutes*quantity + s.setupMinutes) * r.labor/60;
+    return cents(materials + labor + hours*r.machine + other) + (purchase?.pickupCents ?? 0);
+  };
+  const costCents = cost(q,film);
+  const floor = n => Math.ceil((n + 100*r.fixed) / (1-(r.card+s.target)/100) - 1e-7);
+  const floorCents = floor(costCents);
+  let totalCents = Math.max(floorCents, listCents);
+  // A whole-order discount or 1-foot rush exception must not make a longer
+  // sheet cheaper in total. Compare only earlier, actually priced lengths.
+  if (film && (film.discountPct || tier===1)) {
+    for(let feet=1;feet<q;feet++) {
+      const prev = order(feet);
+      if (!prev.error && !prev.paused) totalCents=Math.max(totalCents,floor(cost(feet,prev)));
+    }
+  }
   if (!Number.isSafeInteger(totalCents) || totalCents > 99999999) return manual('Please contact us for a custom price.');
   const feeCents = cents(totalCents*r.card/10000 + r.fixed);
   const contributionCents = totalCents - costCents - feeCents;
   return {totalCents, listCents, costCents, floorCents, feeCents, contributionCents,
+    ...(film && {purchase:film}),
     marginPct: Math.round(contributionCents/totalCents * 10000)/100,
     setupCents, rushCents, machineHours: hours};
 }
@@ -161,15 +224,17 @@ export function priceDecorated(i, config) {
   let extra = Math.max(costDelta*grossUp, Number(blankRetail || 0)-s.blank*grossUp + Math.max(0,sizeUpchargeTotal)*grossUp/q, 0);
   let extraCost = costDelta, extraMinutes = 0, once = 0, onceCost = 0;
   if (locations > 1) {
+    const supply = supplierCost(config.kolormatrix,service);
+    const material = (supply.vinyl ?? s.material) + (supply.paper ?? 0);
     const more = locations-1;
     if (service === 'dtf' || service === 'poly') {
       extra += quantityTotal(config.backRates,q)/q + Math.max(0,more-1)*rules.smallLogo;
-      extraCost += s.material*more;
+      extraCost += material*more;
       extraMinutes += s.minutes*more;
     } else if (service === 'large') {
       extra += more*quantityTotal(s.rates,q)/q;
       extraMinutes += more*s.minutes;
-      extraCost += more*s.material;
+      extraCost += more*material;
     } else if (sewing(service)) {
       const unit = quote(config,{service:'stitch',quantity:q,stitches:i.stitches});
       if (unit.quoteRequired) needsReview(unit.reason);

@@ -20,7 +20,10 @@ test('pricing worksheet reference orders, interpolation, floors and minimums', (
   assert.equal(total('cap',12),31300);
   assert.equal(total('polo',12,{digitize:false}),34800);
   assert.equal(total('polo',12,{stitches:8001}),39100);
-  assert.equal(total('g22',5),6265);
+  assert.equal(quote(defaults,{service:'g22',quantity:5}).quoteRequired,true);
+  const running = structuredClone(defaults);
+  running.kolormatrix.dtfAvailable = true;
+  assert.equal(quote(running,{service:'g22',quantity:5}).totalCents,6265);
   assert.equal(total('small',1),1000);
   assert.equal(total('x11',1),1000);
   assert.equal(total('pair',12),10800);
@@ -35,7 +38,7 @@ test('every automatic quantity and speed meets its margin and never decreases th
     const roll=service.startsWith('g');
     for(let quantity=1;quantity<=(roll?21:250);quantity++) {
       const price=quote(defaults,{service,quantity,speed});
-      if ((roll?quantity>20:quantity>=250) || (service==='screen' && quantity<24) || s.supplierCosts?.[SPEEDS.indexOf(speed)]===null) {
+      if ((roll?quantity>20:quantity>=250) || (service==='screen' && quantity<24) || ['g22','g34'].includes(service)) {
         assert.equal(price.quoteRequired,true);
         continue;
       }
@@ -47,7 +50,7 @@ test('every automatic quantity and speed meets its margin and never decreases th
   }
 });
 test('bad configuration, invalid choices and unsafe discounts are rejected',()=>{
-  for (const change of [p=>p.rules.card=60,p=>p.services.dtf.blank=-1,p=>p.services.g34.supplierCosts[1]=0,
+  for (const change of [p=>p.rules.card=60,p=>p.services.dtf.blank=-1,p=>p.kolormatrix.g34.costs[1]=0,
     p=>p.services.dtf.rates[3]=2,p=>p.services.name.target=NaN,p=>delete p.services.polo,
     p=>p.rules.sameDay=1,p=>p.rules.spm=0,p=>p.services.g22.rates[2]=1]) {
     const config=structuredClone(defaults); change(config);

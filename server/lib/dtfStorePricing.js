@@ -26,6 +26,7 @@ export function publicRoll(pricing, settings, width) {
     totals[ft] = Object.fromEntries(tiers.map(tier => [tier, sheetTotalCents(pricing, width.in, ft, tier)]));
   }
   return {
+    quote_only: !Object.values(totals).some(row => Object.values(row).some(c => c !== null)),
     in: width.in,
     px: width.px,
     rates: Object.fromEntries(tiers.map((tier, i) => [tier, Math.round(rates[i] * 100)])),

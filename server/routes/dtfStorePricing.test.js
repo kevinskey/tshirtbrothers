@@ -11,6 +11,10 @@ import { publicRoll, sheetLength, sheetTotalCents } from '../lib/dtfStorePricing
 import { getSpacesClient } from '../services/spaces.js';
 import { forgetShopStatus } from '../lib/shopStatus.js';
 import router, { SHEET_WIDTHS } from './gangsheetStore.js';
+import shopPricingRouter, { adminRouter as pricingAdmin } from './shopPricing.js';
+
+const privateFields = /kolormatrix|supplier|material|costCents|margin|floorCents|labor|handling|pickupFee|purchasePct|oneFootRush|discounts|allocations|supplies|pickupCents|allowanceCents|discountCents|6\.534/i;
+const noPrice = { standard: null, rush: null, hot_rush: null };
 
 const settings = {
   min_ft: 1, max_ft: 20, width_12_active: true, width_34_active: true,
@@ -21,28 +25,69 @@ const settings = {
 };
 
 test('DTF whole-foot pricing validates even when a client skips the length picker', () => {
+  const pricing = structuredClone(DEFAULT_PRICING);
+  pricing.kolormatrix.dtfAvailable = true;
   for (const length of [0, -1, true, [5], null, '3.5', 1.1, '', '6ft', 21]) {
     assert.equal(sheetLength(settings, length), null);
   }
   assert.equal(sheetLength(settings, '5'), 5);
   assert.equal(sheetLength(settings, 20), 20);
-  assert.equal(sheetTotalCents(DEFAULT_PRICING, 22, 21, 'standard'), null);
-  assert.equal(sheetTotalCents(DEFAULT_PRICING, 20, 5, 'standard'), null);
-  assert.equal(sheetTotalCents(DEFAULT_PRICING, 22, 5, 'unknown'), null);
+  assert.equal(sheetTotalCents(pricing, 22, 21, 'standard'), null);
+  assert.equal(sheetTotalCents(pricing, 20, 5, 'standard'), null);
+  assert.equal(sheetTotalCents(pricing, 22, 5, 'unknown'), null);
 });
 
-test('DTF advertised matrix follows floors, supplier availability and admin edits', () => {
+test('Pausing outsourced DTF blocks both wide rolls, while the in-house roll remains available', () => {
   const pricing = structuredClone(DEFAULT_PRICING);
+  const km = pricing.kolormatrix;
   const sheet = width => publicRoll(pricing, settings, SHEET_WIDTHS[width]);
-  assert.deepEqual(sheet(22).totals[5], { standard: 6265, rush: null, hot_rush: null });
-  assert.equal(sheet(22).totals[1].standard, 2500);
+  km.g34.enabled = true;
+  km.g34.costs[0] = 10;
+  for (const width of [22, 34]) {
+    const roll = sheet(width);
+    assert.equal(roll.quote_only, true);
+    for (const prices of Object.values(roll.totals)) assert.deepEqual(prices, noPrice);
+  }
+  const house = sheet(12);
+  assert.equal(house.quote_only, false);
+  assert.equal(house.totals[5].standard, 3495);
+  km.dtfAvailable = true;
+  assert.equal(sheet(34).totals[10].standard, 17990);
+  km.g22.enabled = false;
+  assert.equal(sheet(22).quote_only, true);
+  assert.equal(sheet(34).quote_only, false);
+  km.g22.enabled = true;
+  km.available = false;
+  assert.equal(sheet(22).quote_only, true);
+  assert.equal(sheet(34).quote_only, true);
+  assert.deepEqual(sheet(12), house);
+});
+
+test('DTF advertised matrix follows per-tier supplier costs, availability, one-foot Rush and retail overrides', () => {
+  const pricing = structuredClone(DEFAULT_PRICING);
+  const km = pricing.kolormatrix;
+  km.dtfAvailable = true;
+  const sheet = width => publicRoll(pricing, settings, SHEET_WIDTHS[width]);
+  const roll = sheet(22);
+  assert.equal(roll.quote_only, false);
+  assert.deepEqual(roll.totals[5], { standard: 6265, rush: 7890, hot_rush: 11141 });
+  assert.equal(roll.totals[1].standard, 2500);
+  assert.equal(roll.totals[1].rush, 2851);
+  km.g22.oneFootRush = null;
+  assert.equal(sheet(22).totals[1].rush, 2689);
+  assert.equal(sheet(22).totals[5].rush, 7890);
   assert.equal(sheet(34).totals[10].standard, null);
   assert.equal(sheet(12).totals[5].standard, 3495);
-  pricing.services.g22.supplierCosts[1] = 7.5;
+  km.g22.available[2] = false;
+  km.g22.costs[1] = null;
+  assert.deepEqual(sheet(22).totals[5], { standard: 6265, rush: null, hot_rush: null });
+  km.g22.costs[1] = 7.5;
   pricing.services.g22.rates[1] = 16;
   assert.equal(sheet(22).totals[5].rush, 8000);
   assert.equal(sheet(22).totals[5].hot_rush, null);
-  pricing.services.g34.supplierCosts[0] = 10;
+  km.g34.costs[0] = 10;
+  assert.equal(sheet(34).quote_only, true);
+  km.g34.enabled = true;
   assert.equal(sheet(34).totals[10].standard, 17990);
 });
 
@@ -81,7 +126,9 @@ test('DTF checkout rechecks the detected width, live quote, shipping and eligibi
     return { id: 'test_session', url: 'https://example.invalid/pay' };
   });
   const app = express();
-  app.use(express.json(), router);
+  app.use(express.json());
+  app.use('/shop-pricing', shopPricingRouter);
+  app.use(router);
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => { server.closeAllConnections(); server.close(); });
@@ -92,8 +139,31 @@ test('DTF checkout rechecks the detected width, live quote, shipping and eligibi
   const publicConfig = await response.json();
   assert.equal(publicConfig.press_only_cents, 300);
   assert.deepEqual(publicConfig.widths.map(w => w.in), [12, 22, 34]);
-  assert.deepEqual(publicConfig.widths[1].totals[5], { standard: 6265, rush: null, hot_rush: null });
-  assert.doesNotMatch(JSON.stringify(publicConfig), /supplier|material|costCents|margin|floorCents|labor|handling|6\.534/i);
+  assert.deepEqual(publicConfig.widths[1].totals[5], noPrice);
+  assert.equal(publicConfig.widths[1].quote_only, true);
+  assert.doesNotMatch(JSON.stringify(publicConfig), privateFields);
+  const km = pricing.kolormatrix;
+  const menu = async () => {
+    const res = await fetch(url + '/shop-pricing/menu');
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.doesNotMatch(JSON.stringify(data), privateFields);
+    const service = data.services.find(s => s.id === 'g22');
+    return service.totals[service.quantities.indexOf(5)];
+  };
+  const override = { kolormatrix: { available: true, dtfAvailable: true, pickupFee: 0 }, discounts: [{ threshold: 1, percent: 90 }] };
+  const estimate = async () => {
+    const res = await fetch(url + '/shop-pricing/estimate', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ service: 'g22', quantity: 5, ...override }),
+    });
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.doesNotMatch(JSON.stringify(data), privateFields);
+    return data;
+  };
+  assert.equal(await menu(), null);
+  assert.equal((await estimate()).quoteRequired, true);
 
   const order = {
     name: 'Test Customer', email: 'customer@example.invalid', phone: '4045550111',
@@ -109,6 +179,25 @@ test('DTF checkout rechecks the detected width, live quote, shipping and eligibi
     assert.equal(res.status, expectedStatus, JSON.stringify(payload));
     return payload;
   };
+  const paused = await checkout(override, 409);
+  assert.equal(paused.quote_required, true);
+  assert.doesNotMatch(JSON.stringify(paused), privateFields);
+  km.dtfAvailable = true;
+  assert.equal(await menu(), 6265);
+  assert.equal((await estimate()).totalCents, 6265);
+  km.g22.available[0] = false;
+  assert.equal((await checkout({}, 409)).quote_required, true);
+  km.g22.available[0] = true;
+  km.g22.costs[0] = null;
+  assert.equal((await checkout({}, 409)).quote_required, true);
+  km.g22.costs[0] = 7;
+  await checkout({}, 409); // the customer's previous estimate used $6/ft
+  km.g22.costs[0] = 6;
+  km.pickupFee = 6;
+  assert.equal(await menu(), 6414);
+  assert.equal((await estimate()).totalCents, 6414);
+  await checkout(override, 409);
+  km.pickupFee = 5;
   await checkout({ expected_total_cents: 5995 }, 409);
   await checkout({ length_ft: 4 }, 400);
   await checkout({ length_ft: 5.5 }, 400);
@@ -135,6 +224,76 @@ test('DTF checkout rechecks the detected width, live quote, shipping and eligibi
   await checkout({ expected_total_cents: 9900 }, 200);
   assert.deepEqual(saved[1].slice(4, 9), [5, 22, 'standard', 9900, 0]);
   assert.deepEqual(sessions[1].line_items.map(line => line.price_data.unit_amount), [9900]);
+  pricing.services.g22.minimum = 25;
+  km.pickupFee = 6;
+  await checkout({ ...override, expected_total_cents: 6414 }, 200);
+  assert.deepEqual(saved[2].slice(4, 9), [5, 22, 'standard', 6414, 0]);
+  assert.deepEqual(sessions[2].line_items.map(line => line.price_data.unit_amount), [6414]);
+
+  // A $30 purchase earns the highest matching discount once. The $6 pickup
+  // and $4 handling are undiscounted. The checkout uses the new cost floor.
+  km.discounts = [{ threshold: 20, percent: 2 }, { threshold: 30, percent: 5 }];
+  assert.equal(await menu(), 6171);
+  assert.equal((await estimate()).totalCents, 6171);
+  await checkout({ expected_total_cents: 6171 }, 200);
+  assert.deepEqual(saved[3].slice(4, 9), [5, 22, 'standard', 6171, 0]);
+  assert.deepEqual(sessions[3].line_items.map(line => line.price_data.unit_amount), [6171]);
+  km.dtfAvailable = false;
+  assert.equal((await checkout({ expected_total_cents: 6171 }, 409)).quote_required, true);
+  await checkout({ file_key: 'gangsheet-orders/2026-01/aabbcc-3600x18000.png', expected_total_cents: 3495 }, 200);
+  assert.deepEqual(saved[4].slice(4, 9), [5, 12, 'standard', 3495, 0]);
+  assert.deepEqual(sessions[4].line_items.map(line => line.price_data.unit_amount), [3495]);
+  assert.equal(sessions.length, 5);
+  assert.doesNotMatch(JSON.stringify(sessions), privateFields);
+});
+
+test('Supplier preview is admin-only, validates drafts and counts one pickup across mixed widths', async t => {
+  const { default: jwt } = await import('jsonwebtoken');
+  const prior = process.env.JWT_SECRET;
+  process.env.JWT_SECRET = 'test_placeholder';
+  t.after(() => {
+    if (prior === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = prior;
+  });
+  const reads = t.mock.method(pool, 'query', async () => ({ rows: [{ deleted_at: null }] }));
+  const app = express();
+  app.use(express.json(), pricingAdmin);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const config = structuredClone(DEFAULT_PRICING);
+  const lines = [
+    { service: 'g22', speed: 'standard', feet: 20, count: 2 },
+    { service: 'g34', speed: 'standard', feet: 1 },
+  ];
+  const preview = async (status, role = 'admin', order = lines) => {
+    const headers = { 'Content-Type': 'application/json' };
+    if (role) headers.Authorization = 'Bearer ' + jwt.sign({ id: 12, role }, process.env.JWT_SECRET);
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/supplier-preview`, {
+      method: 'POST', headers, body: JSON.stringify({ config, lines: order }),
+    });
+    const result = await res.json();
+    assert.equal(res.status, status, JSON.stringify(result));
+    return result;
+  };
+  await preview(401, null);
+  await preview(403, 'customer');
+  await preview(400); // uncosted 34-inch roll
+  const km = config.kolormatrix;
+  km.g34.costs[0] = 10;
+  km.g34.enabled = true;
+  await preview(400, 'admin', []);
+  await preview(400, 'admin', [{ ...lines[0], count: 0 }]);
+  km.pickupFee = -1;
+  await preview(400);
+  km.pickupFee = 5;
+  assert.equal((await preview(200)).paused, true);
+  km.dtfAvailable = true;
+  assert.deepEqual(await preview(200), {
+    paused: false, sheetCount: 3, subtotalCents: 25000, discountPct: 5,
+    discountCents: 1250, allowanceCents: 2114, pickupCents: 500, totalCents: 26364,
+  });
+  for (const call of reads.mock.calls) assert.match(call.arguments[0], /^SELECT .* FROM users /);
 });
 
 test('Admin calculator, sheet reference and checkout use one live retail price', async t => {
@@ -185,6 +344,9 @@ test('Admin calculator, sheet reference and checkout use one live retail price',
   const order = { product_id: 1, quantity: 8, graphic_width_in: 10, graphic_height_in: 12, setup_fee: 2 };
   const calculate = (patch, status) => post('/admin/calculate-price', { ...order, ...patch }, status);
   await post('/admin/calculate-price', order, 401, false);
+  await calculate({}, 409);
+  const km = pricing.kolormatrix;
+  km.dtfAvailable = true;
   const result = await calculate({});
   assert.equal(result.breakdown.gang_sheet.feet_needed, 5); // 4 × 12 inches plus margins and gaps
   assert.equal(result.breakdown.gang_sheet.subtotal, 62.65);
@@ -195,9 +357,12 @@ test('Admin calculator, sheet reference and checkout use one live retail price',
   await calculate({ graphic_width_in: 22 }, 409);
   await calculate({ quantity: 200 }, 409);
   await calculate({ pricing_tier: 'unknown' }, 400);
+  km.g22.available[1] = false;
+  km.g22.costs[2] = null;
   await calculate({ pricing_tier: 'rush' }, 409);
   await calculate({ pricing_tier: 'hotRush' }, 409);
-  pricing.services.g22.supplierCosts[1] = 7;
+  km.g22.available[1] = true;
+  km.g22.costs[1] = 7;
   pricing.services.g22.rates[1] = 16;
   pricing.rules.pressOnly = 4;
   assert.equal((await calculate({ pricing_tier: 'rush' })).total, 146);
@@ -212,6 +377,11 @@ test('Admin calculator, sheet reference and checkout use one live retail price',
   const rush = await post('/suggest-price', { ...params, deadline_days: 0 });
   assert.equal(rush.menu.speed, 'hot_rush');
   assert.ok(rush.gang_sheet_details.error);
+  km.dtfAvailable = false;
+  const paused = await post('/suggest-price', params);
+  assert.ok(paused.gang_sheet_details.error);
+  assert.equal(paused.menu.total, advice.menu.total);
+  assert.doesNotMatch(prompts.join('\n'), /kolormatrix|pickupFee|purchasePct|discounts|oneFootRush|floorCents/i);
   await post('/suggest-price', { ...params, quantity: 250 }, 409);
-  assert.equal(prompts.length, 2);
+  assert.equal(prompts.length, 3);
 });

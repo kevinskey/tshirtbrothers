@@ -11,7 +11,7 @@ async function read(path) {
   const response = await fetch(origin + path, { signal: AbortSignal.timeout(15000), cache: 'no-store' });
   if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}`);
   const payload = await response.json();
-  assert.doesNotMatch(JSON.stringify(payload), /"(?:costCents|floorCents|supplierCosts|marginPct|handling|material|labor)"\s*:/i,
+  assert.doesNotMatch(JSON.stringify(payload), /"(?:kolormatrix|pickupFee|purchasePct|oneFootRush|supplies|allocations|discounts|purchase|costCents|floorCents|supplierCosts|marginPct|handling|material|labor)"\s*:/i,
     `${path} exposed an internal pricing field`);
   return payload;
 }
@@ -35,6 +35,8 @@ try {
     assert.ok(service, `Missing pricing menu for ${roll.in}-inch roll`);
     assert.equal(roll.px, roll.in * 300, 'Roll width at 300 DPI');
     if (roll.in === 22) assert.deepEqual(store.rates, roll.rates, 'Legacy base rates differ');
+    const hasPrice = Object.values(roll.totals).some(row => speeds.some(k => row[k] != null));
+    assert.equal(roll.quote_only, !hasPrice, 'Check quote-only label for ' + roll.in);
     for (const speed of speeds) {
       let previous = 0;
       for (let ft = store.min_ft; ft <= store.max_ft; ft++) {
