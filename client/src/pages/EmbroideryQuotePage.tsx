@@ -228,9 +228,9 @@ export default function EmbroideryQuotePage() {
     setItems(mode === 'own' ? [newItem()] : []);
   };
 
-  // Each new design has its own digitizing line on the quote.
+  // Pictures accompanying a stitch file are references for the same design.
   const fileRef = useRef<HTMLInputElement>(null);
-  const [designs, setDesigns] = useState<Array<{ fileName: string; base64: string }>>([]);
+  const [designs, setDesigns] = useState<Array<{ fileName: string; base64: string; size: number }>>([]);
 
   // A customer-supplied stitch file skips the digitizing charge.
   const [artMode, setArtMode] = useState<'image' | 'stitch'>(estimate?.artMode ?? 'image');
@@ -256,16 +256,33 @@ export default function EmbroideryQuotePage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const onFiles = (list: FileList | null) => {
-    if (!list) return;
-    for (const f of Array.from(list)) {
-      if (f.size > 20 * 1024 * 1024) { setError(`${f.name} is over 20 MB — email it to us instead.`); continue; }
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setDesigns((prev) => prev.length >= 6 ? prev : [...prev, { fileName: f.name, base64: String(reader.result ?? '') }]);
-        setError(null);
-      };
-      reader.readAsDataURL(f);
+  const [readingPhotos, setReadingPhotos] = useState(false);
+  const onFiles = async (list: FileList | null) => {
+    if (!list?.length || readingPhotos) return;
+    const files = Array.from(list);
+    if (files.length + designs.length > 6) {
+      setError('Choose up to six pictures in total.');
+      return;
+    }
+    const bytes = [...designs, ...files].reduce((sum, f) => sum + f.size, 0);
+    if (bytes > 20 * 1024 * 1024) {
+      setError('Choose pictures totaling 20 MB or less, or email them to us.');
+      return;
+    }
+    setReadingPhotos(true);
+    setError(null);
+    try {
+      const photos = await Promise.all(files.map(f => new Promise<{ fileName: string; base64: string; size: number }>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({ fileName: f.name, base64: String(reader.result), size: f.size });
+        reader.onerror = reader.onabort = reject;
+        reader.readAsDataURL(f);
+      })));
+      setDesigns(prev => [...prev, ...photos]);
+    } catch {
+      setError('Could not read the selected pictures. Please choose them again.');
+    } finally {
+      setReadingPhotos(false);
     }
   };
   const removeDesign = (i: number) => setDesigns((prev) => prev.filter((_, j) => j !== i));
@@ -280,7 +297,7 @@ export default function EmbroideryQuotePage() {
   const artReady = artMode === 'stitch' ? !!stitchFileBase64 : designs.length > 0;
   const stitchesValid = !stitches || validStitchEstimate(stitches);
   const canSubmit =
-    name.trim() && /\S+@\S+\.\S+/.test(email) && artReady && garmentMode && itemsValid && stitchesValid;
+    name.trim() && /\S+@\S+\.\S+/.test(email) && artReady && garmentMode && itemsValid && stitchesValid && !readingPhotos;
 
   const submit = async () => {
     if (!canSubmit || submitting) return;
@@ -431,7 +448,7 @@ export default function EmbroideryQuotePage() {
                   onChange={(e) => onStitchFile(e.target.files?.[0])}
                 />
                 <p className="mt-1.5 text-xs text-gray-500">
-                  Optionally add a picture of the design below so we can see what it looks like.
+                  Pictures below are references for this stitch file. They do not add designs or digitizing fees.
                 </p>
               </>
             )}
@@ -441,8 +458,8 @@ export default function EmbroideryQuotePage() {
                   <li key={i} className="flex items-center gap-2 rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-sm">
                     <img src={d.base64} alt="" className="h-10 w-10 rounded bg-gray-50 object-contain" />
                     <span className="min-w-0 flex-1 truncate">{d.fileName}</span>
-                    <span className="shrink-0 text-xs text-gray-400">design {i + 1}</span>
-                    <button type="button" onClick={() => removeDesign(i)} aria-label={`Remove design ${i + 1}`}
+                    <span className="shrink-0 text-xs text-gray-400">{artMode === 'stitch' ? 'reference' : 'design'} {i + 1}</span>
+                    <button type="button" onClick={() => removeDesign(i)} aria-label={`Remove ${artMode === 'stitch' ? 'reference' : 'design'} ${i + 1}`}
                       className="shrink-0 rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700">
                       <X className="h-4 w-4" aria-hidden />
                     </button>
@@ -452,16 +469,18 @@ export default function EmbroideryQuotePage() {
             )}
             <button
               type="button"
+              disabled={readingPhotos || designs.length >= 6}
               onClick={() => fileRef.current?.click()}
               className="flex w-full items-center justify-center gap-3 rounded-xl border-2 border-dashed border-orange-200 bg-orange-50/40 px-4 py-5 text-sm text-gray-600 transition-colors hover:border-orange-400"
             >
               <Upload className="h-5 w-5 text-orange-500" aria-hidden />
-              {artMode === 'stitch'
-                ? 'Optional: pictures of the design(s) (PNG/JPG)'
+              {readingPhotos ? 'Reading pictures…' : designs.length >= 6 ? 'Six pictures selected' : artMode === 'stitch'
+                ? 'Add optional reference pictures (PNG/JPG)'
                 : designs.length === 0
-                  ? 'Upload your logo or design (PNG/JPG, up to 20 MB)'
+                  ? 'Upload your logo or design (PNG/JPG)'
                   : 'Add another design' + (digitizing == null ? '' : ' · ' + money(digitizing) + ' digitizing')}
             </button>
+            <p className="mt-1.5 text-xs text-gray-600">Up to six pictures, 20 MB combined.</p>
             {artMode === 'image' && designs.length > 1 && (
               <p className="mt-1.5 text-xs text-gray-600">
                 {designs.length} designs · {digitizing == null ? 'We’ll confirm the digitizing fee in your quote.' : (

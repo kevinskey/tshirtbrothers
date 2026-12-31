@@ -120,14 +120,19 @@ export function EmbroideryQuoteForm({ request }: { request: EmbroideryRequest })
   // One row per DESIGN — each has its own stitch count and run quantity
   // (two placements on one shirt = two runs). Seeded from design_count, with
   // a DST-parsed stitch count prefilling the first row when we have one.
+  // Older requests counted each reference picture as a design. Preserve
+  // additional designs explicitly attached by staff, never infer them from photos.
+  const initialDesigns = request.stitch_file_url
+    ? Math.max(1, request.design_files?.length ?? 0)
+    : Math.max(1, request.design_count || 1);
   const [designRows, setDesignRows] = useState<Array<{ label: string; stitches: string; qty: string }>>(() =>
-    Array.from({ length: Math.max(request.design_count || 1, 1) }, (_, i) => {
+    Array.from({ length: initialDesigns }, (_, i) => {
       // Stitch count prefill order: a count parsed from an attached DST wins,
       // then the request-level count (from a customer-supplied stitch file).
       const attached = request.design_files?.[i]?.stitch_count;
       return {
         label: request.design_files?.[i]?.label
-          || ((request.design_count || 1) > 1 ? `Design ${i + 1}` : ''),
+          || (initialDesigns > 1 ? `Design ${i + 1}` : ''),
         stitches: attached ? String(attached)
           : i === 0 && request.stitch_count ? String(request.stitch_count) : '',
         qty: String(request.quantity || 1),
@@ -300,6 +305,14 @@ export function EmbroideryQuoteForm({ request }: { request: EmbroideryRequest })
 
   return (
     <div className="mt-3 rounded-lg border border-gray-200 bg-gray-50 p-3">
+      {request.stitch_file_url && !!request.artwork_urls?.length && (
+        <div className="flex flex-wrap gap-2 text-xs text-gray-700">
+          <span>Stitch file references</span>
+          {request.artwork_urls.map((url, i) => (
+            <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="underline">Picture {i + 1}</a>
+          ))}
+        </div>
+      )}
       {estimatorIndex !== null && <div role="dialog" aria-modal="true" aria-label="Estimate embroidery stitches" className="fixed inset-0 z-[100] overflow-y-auto bg-black/50 p-3 sm:p-8"><div className="mx-auto max-w-5xl"><button type="button" autoFocus onClick={() => setEstimatorIndex(null)} className="mb-3 rounded-lg bg-white px-4 py-2 font-semibold">Close estimator</button><StitchEstimator quoteId={request.quote_id} initialArtworkUrl={request.artwork_urls?.[estimatorIndex] || (estimatorIndex === 0 ? request.artwork_url : null)} onApply={count => { setDesignRows(prev => prev.map((row, index) => index === estimatorIndex ? { ...row, stitches: String(count) } : row)); setEstimatorIndex(null); }} /></div></div>}
 
       <div className="flex flex-wrap items-end gap-3">

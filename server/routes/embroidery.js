@@ -1,5 +1,6 @@
-import { attachCheckout, retireCheckout } from '../lib/embroideryCheckout.js';
+import { attachCheckout, retireCheckout, embroideryDepositCents, embroideryRevision } from '../lib/embroideryCheckout.js';
 import express, { Router } from 'express';
+import { decodeEmbroideryFiles, embroideryIntakeJson } from '../lib/embroideryIntake.js';
 import crypto from 'crypto';
 import Stripe from 'stripe';
 import pool from '../db.js';
@@ -233,14 +234,8 @@ function dstStitchCount(buf) {
 
 const STITCH_FILE_EXTS = /\.(dst|pes|emb|exp|jef|vp3|xxx|hus)$/i;
 
-// POST /embroidery/requests — public. Two front doors:
-//   • artwork that needs digitizing → Stripe Checkout for the $25 fee;
-//     nothing is quoted until that payment lands (webhook in payments.js).
-//   • an ALREADY-digitized stitch file (stitchFileBase64) → no fee, no
-//     Stripe; the request lands ready_to_quote immediately and the admin
-//     is emailed. For .dst files the stitch count is parsed from the
-//     header and prefilled.
-router.post('/embroidery/requests', express.json({ limit: '25mb' }), async (req, res, next) => {
+// Both artwork and customer-supplied stitch files start as unpaid requests.
+router.post('/embroidery/requests', embroideryIntakeJson, async (req, res, next) => {
   try {
     const {
       name, email, phone,
@@ -256,20 +251,15 @@ router.post('/embroidery/requests', express.json({ limit: '25mb' }), async (req,
     const emailNorm = String(email || '').trim().toLowerCase();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(emailNorm)) return res.status(400).json({ error: 'a valid email is required' });
     const hasStitchFile = !!stitchFileBase64;
-    // designs[] = one entry per distinct design (each is its own $25 charge).
+    // Pictures represent individual designs only when there is no stitch file.
     // Legacy single imageBase64 = one design.
     const designInputs = Array.isArray(rawDesigns) && rawDesigns.length > 0
       ? rawDesigns
       : (imageBase64 ? [{ imageBase64, filename }] : []);
-    if (designInputs.length > 6) return res.status(400).json({ error: 'six designs max per request — call us for more' });
+    if (designInputs.length > 6) return res.status(400).json({ error: 'six pictures max per request — call us for more' });
     if (designInputs.length === 0 && !hasStitchFile) return res.status(400).json({ error: 'artwork or a stitch file is required' });
     if (hasStitchFile && !STITCH_FILE_EXTS.test(String(stitchFileName || ''))) {
       return res.status(400).json({ error: 'stitch file must be .dst, .pes, .emb, .exp, .jef, .vp3, .xxx or .hus' });
-    }
-    // Same guard as /quotes/upload-design: a URL here decodes to a garbage
-    // blob stored as a broken "image".
-    if (/^https?:\/\//i.test(String(imageBase64).trim())) {
-      return res.status(400).json({ error: 'send the file contents, not a URL' });
     }
     if (garmentMode !== 'tsb' && garmentMode !== 'own') return res.status(400).json({ error: 'garmentMode must be tsb or own' });
     const hasItems = Array.isArray(rawItems) && rawItems.length > 0;
@@ -350,37 +340,26 @@ router.post('/embroidery/requests', express.json({ limit: '25mb' }), async (req,
       ? items.map((it) => `${it.product_name}${it.style_number ? ' (' + it.style_number + ')' : ''}${it.color ? ', ' + it.color : ''} × ${it.quantity}`).join('; ')
       : (garmentChoice || null);
 
+    const files = decodeEmbroideryFiles(designInputs, stitchFileBase64);
+    if (files.error) return res.status(400).json({error: files.error});
+    const {images, stitch, designCount} = files;
     const rand = crypto.randomBytes(4).toString('hex');
     const artworkUrls = [];
-    for (let di = 0; di < designInputs.length; di++) {
-      const dIn = designInputs[di];
-      if (!dIn?.imageBase64) return res.status(400).json({ error: `design ${di + 1} is missing its image` });
-      if (/^https?:\/\//i.test(String(dIn.imageBase64).trim())) {
-        return res.status(400).json({ error: 'send the file contents, not a URL' });
-      }
-      const buf = Buffer.from(String(dIn.imageBase64).replace(/^data:image\/\w+;base64,/, ''), 'base64');
-      if (buf.length < 100) return res.status(400).json({ error: `design ${di + 1} looks empty` });
-      const safeName = (dIn.filename || `design-${di + 1}.png`).replace(/[^a-zA-Z0-9.\-]/g, '-');
+    for (const [di, buf] of images.entries()) {
+      const safeName = String(designInputs[di].filename || `design-${di + 1}.png`).replace(/[^a-zA-Z0-9.\-]/g, '-');
       const key = `embroidery/requests/${Date.now()}-${rand}-${di}-${safeName}`;
       artworkUrls.push(await uploadToSpaces(buf, key, 'image/png'));
     }
     const artworkUrl = artworkUrls[0] ?? null;
-    const designCount = hasStitchFile ? Math.max(designInputs.length, 1) : designInputs.length;
 
     let stitchFileUrl = null;
     let parsedStitches = null;
     let safeStitchName = null;
-    if (hasStitchFile) {
-      if (/^https?:\/\//i.test(String(stitchFileBase64).trim())) {
-        return res.status(400).json({ error: 'send the stitch file contents, not a URL' });
-      }
-      const sBuf = Buffer.from(String(stitchFileBase64).replace(/^data:[^;]+;base64,/, ''), 'base64');
-      if (sBuf.length < 100) return res.status(400).json({ error: 'stitch file looks empty' });
-      if (sBuf.length > 10 * 1024 * 1024) return res.status(400).json({ error: 'stitch file is over 10 MB' });
+    if (stitch) {
       safeStitchName = String(stitchFileName).replace(/[^a-zA-Z0-9.\-]/g, '-');
       const sKey = `embroidery/requests/stitch/${Date.now()}-${rand}-${safeStitchName}`;
-      stitchFileUrl = await uploadToSpaces(sBuf, sKey, 'application/octet-stream');
-      if (/\.dst$/i.test(safeStitchName)) parsedStitches = dstStitchCount(sBuf);
+      stitchFileUrl = await uploadToSpaces(stitch, sKey, 'application/octet-stream');
+      if (/\.dst$/i.test(safeStitchName)) parsedStitches = dstStitchCount(stitch);
     }
 
     const accessToken = crypto.randomBytes(24).toString('hex');
@@ -431,6 +410,7 @@ router.post('/embroidery/requests', express.json({ limit: '25mb' }), async (req,
 // thanks/status page; exposes only what the customer already knows plus
 // where their request stands.
 router.get('/embroidery/requests/:id/status', async (req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
   try {
     const { rows } = await pool.query(
       'SELECT * FROM embroidery_requests WHERE id = $1',
@@ -439,9 +419,9 @@ router.get('/embroidery/requests/:id/status', async (req, res, next) => {
     if (rows.length === 0) return res.status(404).json({ error: 'Not found' });
     const r = rows[0];
     // timingSafeEqual needs equal lengths; length mismatch is just a miss.
-    const supplied = String(req.query.t || '');
-    const ok = supplied.length === r.access_token.length
-      && crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(r.access_token));
+    const supplied = Buffer.from(String(req.query.t || ''));
+    const expected = Buffer.from(r.access_token);
+    const ok = supplied.length === expected.length && crypto.timingSafeEqual(supplied, expected);
     if (!ok) return res.status(404).json({ error: 'Not found' });
     res.json({
       id: r.id,
@@ -450,7 +430,11 @@ router.get('/embroidery/requests/:id/status', async (req, res, next) => {
       desired_size: r.desired_size,
       garment_mode: r.garment_mode,
       garment_choice: r.garment_choice,
+      has_stitch_file: !!r.stitch_file_url,
       digitization_paid_at: r.digitization_paid_at,
+      // A pending Checkout also has deposit_cents. Only show settled amounts.
+      deposit_paid_at: r.deposit_paid_at,
+      deposit_cents: r.deposit_paid_at ? r.deposit_cents : null,
       stitch_count: r.stitch_count,
       quote_cents: r.quote_cents,
       quoted_at: r.quoted_at,
@@ -497,8 +481,8 @@ router.get('/embroidery/requests/by-quote/:quoteId', authenticate, adminOnly, as
 });
 
 // GET /embroidery/requests/:id/accept — PUBLIC, token-gated. The "Accept &
-// pay deposit" link in the quote email. Creates a Stripe checkout for 50%
-// of the quoted total and 303s the customer straight into it; the webhook
+// pay deposit" link in the quote email. Creates a Stripe checkout for the deposit
+// and 303s the customer straight into it; the webhook
 // (metadata.embroideryDeposit) marks the request accepted, which is what
 // green-lights digitizing (Kevin 2026-10-06: customer pays BEFORE any
 // digitizing work; estimates are trued up and upcharges communicated).
@@ -517,17 +501,29 @@ router.get('/embroidery/requests/:id/accept', async (req, res, next) => {
     if (closure.closed) {
       return res.status(503).send(`${closure.message} Your quote is saved, and you can pay it as soon as we reopen.`);
     }
-    // No deposit ON digitizing (Kevin 2026-10-06): digitizing is paid in
-    // FULL up front — half a digitizing fee wouldn't cover the work that
-    // starts immediately. Deposit = 100% digitizing + 50% of the rest.
-    const breakdown = Array.isArray(r.price_breakdown)
-      ? r.price_breakdown
-      : JSON.parse(r.price_breakdown || '[]');
-    const digiDueCents = breakdown
-      .filter((l) => l.key === 'digitizing' || l.key === 'digitizing_deposit')
-      .reduce((t, l) => t + Number(l.retailCents || 0), 0);
-    const depositCents = Math.max(0, digiDueCents)
-      + Math.round(Math.max(0, Number(r.quote_cents) - Math.max(0, digiDueCents)) / 2);
+    const depositCents = embroideryDepositCents(r);
+    const revision = embroideryRevision(r);
+    if (req.query.rev !== revision) {
+      // Old emails have no revision. Require explicit review of today's
+      // amounts before opening Stripe, even if a checkout already exists.
+      res.set({'Cache-Control':'private, no-store', 'Referrer-Policy':'no-referrer'});
+      if (req.query.rev !== undefined) {
+        return res.status(409).send('This quote has been revised. Please use the most recent quote email or contact the shop before paying.');
+      }
+      const total = (r.quote_cents / 100).toFixed(2);
+      const due = (depositCents / 100).toFixed(2);
+      const token = encodeURIComponent(r.access_token);
+      return res.type('html').send(`<!doctype html><html lang="en"><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Review your embroidery quote | TShirt Brothers</title>
+        <main style="max-width:34rem;margin:10vh auto;padding:1rem;font:1.15rem/1.6 system-ui">
+          <h1>Review your embroidery quote</h1>
+          <p>This link came from an earlier email. The amount may have changed.</p>
+          <p>Current quote <strong>$${total}</strong><br>Deposit due today <strong>$${due}</strong></p>
+          <p>If these amounts differ from your email, contact the shop before paying.</p>
+          <a href="?t=${token}&amp;rev=${revision}">Accept the current quote and pay $${due} through Stripe</a>
+        </main></html>`);
+    }
     const stripe = getStripe();
     if (r.stripe_session_id) {
       const previous = await stripe.checkout.sessions.retrieve(r.stripe_session_id);
@@ -551,7 +547,7 @@ router.get('/embroidery/requests/:id/accept', async (req, res, next) => {
           unit_amount: depositCents,
           product_data: {
             name: `Embroidery deposit — Request #${r.id}`,
-            description: `Deposit on your $${(Number(r.quote_cents) / 100).toFixed(2)} embroidery quote: digitizing in full plus 50% of the work. Balance due at pickup/delivery.`,
+            description: `Deposit on your $${(r.quote_cents / 100).toFixed(2)} embroidery quote. The remaining $${((r.quote_cents - depositCents) / 100).toFixed(2)} is due at pickup or delivery.`,
           },
         },
         quantity: 1,
@@ -560,7 +556,7 @@ router.get('/embroidery/requests/:id/accept', async (req, res, next) => {
         description: `TShirt Brothers — embroidery deposit, Request #${r.id}`,
       },
       metadata: { embroideryRequestId: String(r.id), embroideryDeposit: '1' },
-      success_url: `${domain}/embroidery/thanks/${r.id}?t=${r.access_token}`,
+      success_url: `${domain}/embroidery/thanks/${r.id}?t=${r.access_token}&checkout=deposit`,
       cancel_url: `${domain}/embroidery`,
     });
     if (!await attachCheckout(pool, stripe.checkout.sessions, r, session, depositCents))
@@ -611,8 +607,8 @@ router.post('/embroidery/requests/:id/payment-link', authenticate, adminOnly, as
       payment_intent_data: {
         description: `TShirt Brothers — embroidery digitization, Request #${r.id}`,
       },
-      metadata: { embroideryRequestId: String(r.id) },
-      success_url: `${domain}/embroidery/thanks/${r.id}?t=${r.access_token}`,
+      metadata: { embroideryRequestId: String(r.id), embroideryDigitizationCents: String(fee * designCount) },
+      success_url: `${domain}/embroidery/thanks/${r.id}?t=${r.access_token}&checkout=digitizing`,
       cancel_url: `${domain}/embroidery`,
     });
     if (!await attachCheckout(pool, stripe.checkout.sessions, r, session))
