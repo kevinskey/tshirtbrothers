@@ -2593,3 +2593,41 @@ export async function downloadKeychainFile(id: number) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
+
+// ─── 2027 Thank You Gift keychain, store product (/thank-you-gift) ──────
+export interface KeychainGiftStatus { email: string; pastCustomer: boolean; claimed: boolean; freeAvailable: boolean }
+export interface KeychainOrder {
+  id: number; status: 'pending' | 'paid' | 'done' | 'cancelled';
+  customer_email: string; customer_name: string | null;
+  version: 'tap' | 'airtag'; style: '2027' | 'sold-key' | 'africa-ticket';
+  name: string; qr_text: string; colors: Record<'top' | 'face' | 'middle' | 'back', string>;
+  qty: number; free_units: number; unit_price_cents: number;
+  delivery: 'pickup' | 'ship'; shipping_cents: number; total_cents: number;
+  shipping_address: { line1?: string; line2?: string; city?: string; state?: string; postal_code?: string } | null;
+  created_at: string;
+}
+
+export async function fetchStoreKeychainQr(text: string) {
+  return request<KeychainQr>(`/keychain-store/qr?text=${encodeURIComponent(text)}`);
+}
+
+export async function fetchKeychainGiftStatus() {
+  return authRequest<KeychainGiftStatus>('/keychain-store/me');
+}
+
+export async function checkoutKeychain(data: {
+  version: 'tap' | 'airtag'; style: string; name: string; qrText: string; colors: Record<string, string>;
+  qty: number; delivery: 'pickup' | 'ship'; email?: string; expectFree?: boolean;
+}) {
+  return request<{ ordered?: true; checkoutUrl?: string; orderId: number }>('/keychain-store/checkout', {
+    method: 'POST', headers: getAuthHeaders(), body: JSON.stringify(data),
+  });
+}
+
+export async function fetchKeychainOrders() {
+  return authRequest<{ orders: KeychainOrder[] }>('/admin/keychain-orders');
+}
+
+export async function setKeychainOrderStatus(id: number, status: 'paid' | 'done' | 'cancelled') {
+  return authRequest<KeychainOrder>(`/admin/keychain-orders/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) });
+}
