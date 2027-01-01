@@ -19,8 +19,12 @@ export default function ThankYouGiftBanner() {
         <span className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-orange-500 px-3 py-2 text-sm font-black text-white transition group-hover:bg-orange-600 sm:col-start-3 sm:row-span-2 sm:row-start-1 sm:px-5 sm:py-3 sm:text-lg">
           Get yours <ArrowRight className="h-4 w-4 sm:h-5 sm:w-5" />
         </span>
-        <div className="col-span-3 text-base leading-snug text-gray-100 sm:col-span-1 sm:col-start-2 sm:row-start-2 sm:text-lg">
-          A Custom Keychain for your business. Past customers: <strong className="font-black text-white">your first one is on us.</strong>
+        {/* Always exactly two lines, the second starting at "Past": each line
+            is nowrap and the phone font scales with the width so neither
+            line can wrap on a narrow screen. */}
+        <div className="col-span-3 text-[clamp(13px,4.1vw,16px)] leading-snug text-gray-100 sm:col-span-1 sm:col-start-2 sm:row-start-2 sm:text-lg">
+          <span className="block whitespace-nowrap">A Custom Keychain for your business.</span>
+          <span className="block whitespace-nowrap">Past customers: <strong className="font-black text-white">your first one is on us.</strong></span>
         </div>
       </div>
     </Link>
