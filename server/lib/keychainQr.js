@@ -12,7 +12,7 @@ import QRCode from 'qrcode';
 
 export const QR_WIDTH_MM = 27.5;
 export const MAX_QR_VERSION = 4;
-export const MAX_NAME_LENGTH = 22;
+export const MAX_NAME_LENGTH = 32;
 
 /** rows of '0'/'1', top row first; '1' is a raised black module. */
 export function keychainQr(text) {
@@ -45,7 +45,7 @@ export function keychainQr(text) {
 export function keychainName(name) {
   const value = String(name ?? '').replace(/\s+/g, ' ').trim().toUpperCase();
   if (!value) throw new Error('Enter the name for the bar.');
-  if (value.length > MAX_NAME_LENGTH) throw new Error(`Keep the name to ${MAX_NAME_LENGTH} characters so the letters stay thick enough to print.`);
+  if (value.length > MAX_NAME_LENGTH) throw new Error(`Keep the name to ${MAX_NAME_LENGTH} characters.`);
   if (!/^[\x20-\x7E]+$/.test(value)) throw new Error('Use plain letters, numbers and punctuation in the name.');
   return value;
 }
