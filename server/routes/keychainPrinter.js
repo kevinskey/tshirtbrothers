@@ -1,8 +1,8 @@
 /**
  * 3D-printed keychain page (/admin/keychain-printer).
  *
- * The printer (a Creality K1 Max) is on the shop Wi-Fi, which this server
- * cannot reach. So there are two halves:
+ * The printers (a Creality K1 Max and a Creality K2) are on the shop Wi-Fi,
+ * which this server cannot reach. So there are two halves:
  *
  *   adminRouter  /api/admin/keychain-printer  — the page: preview the QR,
  *                queue a print, see the queue, link the shop Mac.
@@ -10,6 +10,12 @@
  *                (~/3dprints/keychain-agent/agent.py). It checks in every few
  *                seconds, takes the next queued job, builds + slices the
  *                model, sends it to the printer and reports back.
+ *
+ * One agent instance per printer, each paired separately: the key it sends is
+ * what identifies which printer it is reporting on, so an agent never has to
+ * name a printer in a request. An agent written before there were two keeps
+ * working unchanged — it resolves to its own row and takes any job that is
+ * either aimed at it or aimed at no printer in particular.
  *
  * Starting a print moves a real machine, so:
  *   - a job is only queued with `confirmed: true` (bed clear, black loaded),
@@ -30,8 +36,8 @@ const QUEUE_TTL_MIN = 10;
 const HELPER_ONLINE_SEC = 45;
 const ACTIVE = ['queued', 'building', 'printing'];
 const KEEP_FILES = 20; // newest jobs whose zip is kept for download
-const JOB_COLS = `id, name, qr_text, colors, mode, style, status, detail, progress, created_at, updated_at, finished_at,
-                  (file_zip IS NOT NULL) AS has_file`;
+const JOB_COLS = `id, name, qr_text, colors, mode, style, status, detail, progress, printer_slug,
+                  created_at, updated_at, finished_at, (file_zip IS NOT NULL) AS has_file`;
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
@@ -45,16 +51,34 @@ async function expireStale() {
   );
 }
 
-async function linkState() {
+// Every printer, with the state of the Mac paired to it. One row per printer
+// since keychain_multi_printer.sql; before that the table was a single row
+// with CHECK (id = 1).
+async function printerStates() {
   const { rows } = await pool.query(
-    `SELECT key_hash IS NOT NULL AS linked, last_seen_at, printer,
+    `SELECT id, slug, label, key_hash IS NOT NULL AS linked, last_seen_at, printer,
             (last_seen_at IS NOT NULL AND last_seen_at > NOW() - ($1 || ' seconds')::interval) AS online
-       FROM keychain_printer_link WHERE id = 1`,
+       FROM keychain_printer_link ORDER BY id`,
     [HELPER_ONLINE_SEC],
   );
-  const r = rows[0] ?? {};
-  return { linked: !!r.linked, online: !!r.online, lastSeenAt: r.last_seen_at ?? null, printer: r.printer ?? null };
+  return rows.map((r) => ({
+    slug: r.slug,
+    label: r.label,
+    linked: !!r.linked,
+    online: !!r.online,
+    lastSeenAt: r.last_seen_at ?? null,
+    printer: r.printer ?? null,
+  }));
 }
+
+async function printerState(slug) {
+  return (await printerStates()).find((p) => p.slug === slug) ?? null;
+}
+
+// Jobs queued before multi-printer support, and any a pre-slug agent queues,
+// carry no target. They stay claimable by whoever asks — which is how the
+// page behaved when there was only ever one printer.
+const DEFAULT_PRINTER = 'k1max';
 
 // ─── Admin ───────────────────────────────────────────────────────────────
 adminRouter.use(authenticate, adminOnly);
@@ -73,7 +97,16 @@ adminRouter.get('/', async (req, res, next) => {
     const { rows } = await pool.query(
       `SELECT ${JOB_COLS} FROM keychain_print_jobs ORDER BY id DESC LIMIT 20`,
     );
-    res.json({ link: await linkState(), jobs: rows, queueTtlMinutes: QUEUE_TTL_MIN });
+    const printers = await printerStates();
+    res.json({
+      printers,
+      // `link` is the pre-multi-printer shape. Kept so a browser still running
+      // the previously deployed bundle does not break between deploy and
+      // refresh; the page reads `printers`.
+      link: printers.find((p) => p.slug === DEFAULT_PRINTER) ?? printers[0] ?? null,
+      jobs: rows,
+      queueTtlMinutes: QUEUE_TTL_MIN,
+    });
   } catch (err) { next(err); }
 });
 
@@ -97,33 +130,48 @@ adminRouter.post('/jobs', async (req, res, next) => {
       return res.status(400).json({ error: `Confirm the bed is clear and ${startColor} filament is loaded first.` });
     }
     await expireStale();
-    const link = await linkState();
+    // Which printer this is for. Omitted means the K1 Max, so a browser on the
+    // previously deployed bundle keeps doing exactly what it did before.
+    const slug = req.body?.printer == null ? DEFAULT_PRINTER : String(req.body.printer);
+    const link = await printerState(slug);
+    if (!link) {
+      return res.status(400).json({ error: `There is no printer called "${slug}".` });
+    }
+    if (!link.linked) {
+      return res.status(409).json({ error: `No Mac is paired with the ${link.label} yet.` });
+    }
     if (!link.online) {
       return res.status(409).json({
         error: mode === 'file'
-          ? 'The shop Mac is not connected, and it is the one that builds the file.'
-          : 'The shop Mac is not connected, so nothing can be sent to the printer right now.',
+          ? `The Mac for the ${link.label} is not connected, and it is the one that builds the file.`
+          : `The Mac for the ${link.label} is not connected, so nothing can be sent to it right now.`,
       });
     }
     if (mode === 'print') {
       if (!link.printer?.reachable) {
-        return res.status(409).json({ error: 'The shop Mac cannot reach the printer. Check that the printer is on.' });
+        return res.status(409).json({ error: `That Mac cannot reach the ${link.label}. Check that the printer is on.` });
       }
       if (link.printer?.busy) {
-        return res.status(409).json({ error: 'The printer is busy with another print.' });
+        return res.status(409).json({ error: `The ${link.label} is busy with another print.` });
       }
+      // Per printer now: a print on the K1 Max must not block the K2. An
+      // unclaimed job (printer_slug NULL) could still land on either, so it
+      // blocks both until an agent takes it and stamps itself on it.
       const { rows: active } = await pool.query(
-        "SELECT id FROM keychain_print_jobs WHERE mode = 'print' AND status = ANY($1) LIMIT 1", [ACTIVE],
+        `SELECT id FROM keychain_print_jobs
+          WHERE mode = 'print' AND status = ANY($1)
+            AND (printer_slug IS NULL OR printer_slug = $2) LIMIT 1`,
+        [ACTIVE, slug],
       );
       if (active.length) {
-        return res.status(409).json({ error: 'A keychain is already on its way to the printer. Wait for it to finish.' });
+        return res.status(409).json({ error: 'A keychain is already on its way to a printer. Wait for it to finish.' });
       }
     }
     const { rows } = await pool.query(
-      `INSERT INTO keychain_print_jobs (name, qr_text, qr_rows, colors, mode, style, created_by)
-       VALUES ($1, $2, $3, $4, $5, $7, $6)
+      `INSERT INTO keychain_print_jobs (name, qr_text, qr_rows, colors, mode, style, created_by, printer_slug)
+       VALUES ($1, $2, $3, $4, $5, $7, $6, $8)
        RETURNING ${JOB_COLS}`,
-      [name, qr.text, JSON.stringify(qr.rows), JSON.stringify(colors), mode, req.user.id ?? null, style],
+      [name, qr.text, JSON.stringify(qr.rows), JSON.stringify(colors), mode, req.user.id ?? null, style, slug],
     );
     res.status(201).json({ job: rows[0] });
   } catch (err) { next(err); }
@@ -166,25 +214,50 @@ adminRouter.post('/link', async (req, res, next) => {
     if (!/^[0-9a-f]{64}$/.test(code)) {
       return res.status(400).json({ error: 'That is not a pairing code. Run the helper with "pair" on the shop Mac and paste what it prints.' });
     }
-    await pool.query(
-      'UPDATE keychain_printer_link SET key_hash = $1, last_seen_at = NULL, printer = NULL WHERE id = 1', [code],
+    const slug = req.body?.printer == null ? DEFAULT_PRINTER : String(req.body.printer);
+    // One key per printer: the same Mac may drive both, but it pairs once per
+    // printer so check-ins can say which one they are reporting on.
+    const { rows: dup } = await pool.query(
+      'SELECT label FROM keychain_printer_link WHERE key_hash = $1 AND slug <> $2', [code, slug],
     );
-    res.json({ ok: true });
+    if (dup.length) {
+      return res.status(409).json({
+        error: `That pairing code is already used by the ${dup[0].label}. Run "pair" again on the Mac for this printer to get a separate code.`,
+      });
+    }
+    const { rows } = await pool.query(
+      `UPDATE keychain_printer_link SET key_hash = $1, last_seen_at = NULL, printer = NULL
+        WHERE slug = $2 RETURNING label`,
+      [code, slug],
+    );
+    if (!rows.length) return res.status(400).json({ error: `There is no printer called "${slug}".` });
+    res.json({ ok: true, printer: rows[0].label });
   } catch (err) { next(err); }
 });
 
 // ─── Helper on the shop Mac ──────────────────────────────────────────────
+// The key identifies WHICH printer's agent is calling, so every helper route
+// below knows what it is talking about. An agent that predates multi-printer
+// support sends the same key it always has and resolves to its own row
+// unchanged — nothing about the request has to mention a printer.
 helperRouter.use(async (req, res, next) => {
   try {
     const header = req.headers.authorization || '';
     const key = header.startsWith('Bearer ') ? header.slice(7) : '';
-    const { rows } = await pool.query('SELECT key_hash FROM keychain_printer_link WHERE id = 1');
-    const want = rows[0]?.key_hash;
-    const got = sha256(key);
-    if (!key || !want || want.length !== got.length
-        || !crypto.timingSafeEqual(Buffer.from(want), Buffer.from(got))) {
-      return res.status(401).json({ error: 'This helper is not linked.' });
+    if (!key) return res.status(401).json({ error: 'This helper is not linked.' });
+    const got = Buffer.from(sha256(key));
+    const { rows } = await pool.query(
+      'SELECT id, slug, label, key_hash FROM keychain_printer_link WHERE key_hash IS NOT NULL',
+    );
+    let found = null;
+    for (const r of rows) {
+      const want = Buffer.from(r.key_hash);
+      // No early break: compare against every candidate so the work done does
+      // not depend on which row matches.
+      if (want.length === got.length && crypto.timingSafeEqual(want, got)) found = r;
     }
+    if (!found) return res.status(401).json({ error: 'This helper is not linked.' });
+    req.printer = { id: found.id, slug: found.slug, label: found.label };
     next();
   } catch (err) { next(err); }
 });
@@ -202,7 +275,8 @@ helperRouter.post('/checkin', async (req, res, next) => {
       file: typeof p.file === 'string' ? p.file.slice(0, 200) : null,
     };
     await pool.query(
-      'UPDATE keychain_printer_link SET last_seen_at = NOW(), printer = $1 WHERE id = 1', [JSON.stringify(printer)],
+      'UPDATE keychain_printer_link SET last_seen_at = NOW(), printer = $1 WHERE id = $2',
+      [JSON.stringify(printer), req.printer.id],
     );
     await expireStale();
     // `accepts` says what the helper can take right now: while it is watching a
@@ -213,19 +287,26 @@ helperRouter.post('/checkin', async (req, res, next) => {
     const canPrint = accepts.includes('print') && printer.reachable && !printer.busy;
     const modes = accepts.filter((m) => m === 'file' || canPrint);
     if (!modes.length) return res.json({ job: null });
+    // Take a job aimed at this printer, or an untargeted one (queued before
+    // multi-printer support, or by an older page). Claiming stamps this
+    // printer on it, so the "already printing" checks have something to read
+    // and a second agent will not also pick it up.
     const { rows } = await pool.query(
       `UPDATE keychain_print_jobs
-          SET status = 'building', detail = 'Building the model on the shop Mac…', updated_at = NOW()
+          SET status = 'building', detail = 'Building the model on the shop Mac…',
+              printer_slug = $2, updated_at = NOW()
         WHERE id = (SELECT id FROM keychain_print_jobs j
                      WHERE j.status = 'queued' AND j.mode = ANY($1)
+                       AND (j.printer_slug IS NULL OR j.printer_slug = $2)
                        AND (j.mode = 'file' OR NOT EXISTS (
                              SELECT 1 FROM keychain_print_jobs p
-                              WHERE p.mode = 'print' AND p.status IN ('building', 'printing')))
+                              WHERE p.mode = 'print' AND p.status IN ('building', 'printing')
+                                AND (p.printer_slug IS NULL OR p.printer_slug = $2)))
                      ORDER BY j.id LIMIT 1 FOR UPDATE SKIP LOCKED)
-        RETURNING id, name, qr_text, qr_rows, colors, mode, style`,
-      [modes],
+        RETURNING id, name, qr_text, qr_rows, colors, mode, style, printer_slug`,
+      [modes, req.printer.slug],
     );
-    res.json({ job: rows[0] ?? null });
+    res.json({ job: rows[0] ?? null, printer: req.printer.slug });
   } catch (err) { next(err); }
 });
 

@@ -2552,9 +2552,13 @@ export interface KeychainJob {
   status: 'queued' | 'building' | 'printing' | 'done' | 'failed' | 'cancelled' | 'expired';
   detail: string | null; progress: number | null;
   mode: 'print' | 'file'; style: '2027' | 'sold-key' | 'africa-ticket'; has_file: boolean;
+  /** Which printer it is for, or ran on. Null on jobs queued before there were two. */
+  printer_slug: string | null;
   created_at: string; updated_at: string; finished_at: string | null;
 }
 export interface KeychainPrinterLink {
+  /** Stable id jobs are addressed to: 'k1max', 'k2'. */
+  slug: string; label: string;
   linked: boolean; online: boolean; lastSeenAt: string | null;
   printer: { reachable: boolean; busy: boolean; state: number | null; progress: number | null; file: string | null } | null;
 }
@@ -2564,10 +2568,16 @@ export async function fetchKeychainQr(text: string) {
 }
 
 export async function fetchKeychainPrinter() {
-  return authRequest<{ link: KeychainPrinterLink; jobs: KeychainJob[]; queueTtlMinutes: number }>('/admin/keychain-printer');
+  return authRequest<{
+    printers: KeychainPrinterLink[];
+    /** @deprecated pre-multi-printer shape; read `printers`. */
+    link: KeychainPrinterLink | null;
+    jobs: KeychainJob[];
+    queueTtlMinutes: number;
+  }>('/admin/keychain-printer');
 }
 
-export async function printKeychain(data: { name: string; qrText: string; colors: Record<string, string>; confirmed: boolean; mode?: 'print' | 'file'; style?: '2027' | 'sold-key' | 'africa-ticket' }) {
+export async function printKeychain(data: { name: string; qrText: string; colors: Record<string, string>; confirmed: boolean; mode?: 'print' | 'file'; style?: '2027' | 'sold-key' | 'africa-ticket'; printer?: string }) {
   return authRequest<{ job: KeychainJob }>('/admin/keychain-printer/jobs', { method: 'POST', body: JSON.stringify(data) });
 }
 
@@ -2575,8 +2585,8 @@ export async function cancelKeychainJob(id: number) {
   return authRequest<{ ok: true }>(`/admin/keychain-printer/jobs/${id}/cancel`, { method: 'POST' });
 }
 
-export async function linkKeychainPrinter(pairingCode: string) {
-  return authRequest<{ ok: true }>('/admin/keychain-printer/link', { method: 'POST', body: JSON.stringify({ pairingCode }) });
+export async function linkKeychainPrinter(pairingCode: string, printer?: string) {
+  return authRequest<{ ok: true; printer: string }>('/admin/keychain-printer/link', { method: 'POST', body: JSON.stringify({ pairingCode, printer }) });
 }
 
 /** Download the zip the shop Mac built for a job (needs the admin token, so it can't be a plain link). */
