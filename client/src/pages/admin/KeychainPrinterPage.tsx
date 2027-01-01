@@ -4,12 +4,12 @@
 // the print through /api/admin/keychain-printer; a helper on the shop Mac
 // picks it up, builds the model, and sends it to the printer. The status
 // strip at the top says whether that Mac and the printer are ready.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
-import { ArrowLeft, Printer, Loader2, KeyRound, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react';
+import { ArrowLeft, Printer, Loader2, KeyRound, CheckCircle2, AlertTriangle, XCircle, Download } from 'lucide-react';
 import {
-  fetchKeychainQr, fetchKeychainPrinter, printKeychain, cancelKeychainJob, linkKeychainPrinter,
+  fetchKeychainQr, fetchKeychainPrinter, printKeychain, cancelKeychainJob, linkKeychainPrinter, downloadKeychainFile,
   type KeychainQr, type KeychainJob, type KeychainPrinterLink,
 } from '@/lib/api';
 
@@ -215,6 +215,10 @@ export default function KeychainPrinterPage() {
   const [colors, setColors] = useState<BandColors>(DEFAULT_COLORS);
   const [confirmed, setConfirmed] = useState(false);
   const [sending, setSending] = useState(false);
+  const [saving, setSaving] = useState(false);
+  // A "Save file" job we are waiting on; its zip downloads by itself once the shop Mac has built it.
+  const [awaitingFile, setAwaitingFile] = useState<number | null>(null);
+  const downloaded = useRef<Set<number>>(new Set());
   const [link, setLink] = useState<KeychainPrinterLink | null>(null);
   const [jobs, setJobs] = useState<KeychainJob[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -258,8 +262,11 @@ export default function KeychainPrinterPage() {
   }, [qrText]);
 
   const ready = readiness(link);
-  const active = jobs.find((j) => j.status === 'queued' || j.status === 'building' || j.status === 'printing');
+  const active = jobs.find((j) => j.mode !== 'file' && (j.status === 'queued' || j.status === 'building' || j.status === 'printing'));
+
   const qrCurrent = !!qr && qr.text === qrText.trim();
+  const designOk = !!cleanName && cleanName.length <= MAX_NAME && !nameTooSmall && !sameTopFace && qrCurrent;
+  const canSave = designOk && !!link?.online && !saving && awaitingFile == null;
   const canPrint = ready.ok && !active && !!cleanName && cleanName.length <= MAX_NAME && !nameTooSmall && !sameTopFace && qrCurrent && confirmed && !sending;
 
   async function onPrint() {
@@ -275,6 +282,39 @@ export default function KeychainPrinterPage() {
       setSending(false);
     }
   }
+
+  async function onDownload(id: number) {
+    try { await downloadKeychainFile(id); }
+    catch (err) { toast.error(err instanceof Error ? err.message : 'Download failed'); }
+  }
+
+  async function onSave() {
+    setSaving(true);
+    try {
+      const { job } = await printKeychain({ name: cleanName, qrText: qrText.trim(), colors, confirmed: false, mode: 'file' });
+      setAwaitingFile(job.id);
+      toast.success('Building the file on the shop Mac. It will download in a few seconds.');
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not build the file');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  // The file we asked for: download it once it is ready, or stop waiting if it failed.
+  useEffect(() => {
+    if (awaitingFile == null) return;
+    const job = jobs.find((j) => j.id === awaitingFile);
+    if (!job) return;
+    if (job.has_file && job.status === 'done') {
+      setAwaitingFile(null);
+      if (!downloaded.current.has(job.id)) { downloaded.current.add(job.id); void onDownload(job.id); }
+    } else if (job.status === 'failed' || job.status === 'expired' || job.status === 'cancelled') {
+      setAwaitingFile(null);
+      toast.error(job.detail ?? 'The file could not be built.');
+    }
+  }, [jobs, awaitingFile]);
 
   async function onCancel(id: number) {
     try { await cancelKeychainJob(id); toast.success('Cancelled'); }
@@ -428,6 +468,14 @@ export default function KeychainPrinterPage() {
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-orange-500 hover:bg-orange-600 text-white font-semibold disabled:opacity-40 disabled:hover:bg-orange-500">
               {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Printer className="w-4 h-4" />} Print keychain
             </button>
+            <button onClick={() => void onSave()} disabled={!canSave}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md border border-gray-300 bg-white hover:bg-gray-50 text-gray-900 font-semibold disabled:opacity-40">
+              {saving || awaitingFile != null ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />} Save file
+            </button>
+            <div className="text-xs text-gray-500">
+              Save file downloads a zip without printing: the print-ready file for the K1 Max, a colour 3MF and the STLs.
+              {link && !link.online && ' It needs the shop Mac connected, because that is where the file is built.'}
+            </div>
             {!canPrint && !sending && (
               <div className="text-xs text-gray-500">
                 {active ? 'A keychain is already on its way to the printer.'
@@ -452,8 +500,13 @@ export default function KeychainPrinterPage() {
               </div>
               <div className="text-xs text-gray-500">{new Date(j.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</div>
               <span className={`text-xs font-semibold px-2 py-1 rounded-full ${STATUS[j.status].cls}`}>
-                {STATUS[j.status].label}{j.status === 'printing' && j.progress != null ? ` ${j.progress}%` : ''}
+                {j.mode === 'file' && j.status === 'done' ? 'File ready' : STATUS[j.status].label}{j.status === 'printing' && j.progress != null ? ` ${j.progress}%` : ''}
               </span>
+              {j.has_file && (
+                <button onClick={() => void onDownload(j.id)} className="text-xs text-gray-700 hover:text-black inline-flex items-center gap-1">
+                  <Download className="w-3.5 h-3.5" /> File
+                </button>
+              )}
               {j.status === 'queued' && (
                 <button onClick={() => void onCancel(j.id)} className="text-xs text-red-600 hover:text-red-800 inline-flex items-center gap-1">
                   <XCircle className="w-3.5 h-3.5" /> Cancel
