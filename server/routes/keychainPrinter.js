@@ -1,13 +1,14 @@
 /**
  * 3D-printed keychain page (/admin/keychain-printer).
  *
- * The printers (a Creality K1 Max and a Creality K2) are on the shop Wi-Fi,
- * which this server cannot reach. So there are two halves:
+ * The printers (a Creality K1 Max at the shop, a Creality K2 on the jtown
+ * network) are on networks this server cannot reach — and not on the same one
+ * as each other. So there are two halves:
  *
  *   adminRouter  /api/admin/keychain-printer  — the page: preview the QR,
- *                queue a print, see the queue, link the shop Mac.
- *   helperRouter /api/keychain-helper         — the helper on the shop Mac
- *                (~/3dprints/keychain-agent/agent.py). It checks in every few
+ *                queue a print, see the queue, link a helper.
+ *   helperRouter /api/keychain-helper         — the helper beside each
+ *                printer (~/3dprints/keychain-agent/agent.py). It checks in every few
  *                seconds, takes the next queued job, builds + slices the
  *                model, sends it to the printer and reports back.
  *
@@ -44,7 +45,7 @@ const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 async function expireStale() {
   await pool.query(
     `UPDATE keychain_print_jobs
-        SET status = 'expired', detail = 'The shop Mac did not pick this up in time. Nothing was printed.',
+        SET status = 'expired', detail = 'No helper picked this up in time. Nothing was printed.',
             updated_at = NOW(), finished_at = NOW()
       WHERE status = 'queued' AND created_at < NOW() - ($1 || ' minutes')::interval`,
     [QUEUE_TTL_MIN],
@@ -121,7 +122,7 @@ adminRouter.post('/jobs', async (req, res, next) => {
       return res.status(400).json({ error: err.message });
     }
     // 'file' only builds the files for download; nothing is sent to the printer,
-    // so it needs the shop Mac but not a clear bed or a free printer.
+    // so it needs that printer's helper but not a clear bed or a free printer.
     const mode = req.body?.mode === 'file' ? 'file' : 'print';
     const style = keychainStyle(req.body?.style);
     // The thin tags print in their face colour from the first layer; the 2027 tag starts with its back.
@@ -192,7 +193,7 @@ adminRouter.post('/jobs/:id/cancel', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// The zip the shop Mac built for a job (print-ready file, colour 3MF, STLs).
+// The zip the helper built for a job (print-ready file, colour 3MF, STLs).
 adminRouter.get('/jobs/:id/file', async (req, res, next) => {
   try {
     const { rows } = await pool.query(
@@ -206,13 +207,13 @@ adminRouter.get('/jobs/:id/file', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// Link the shop Mac. The helper makes its own key and shows a pairing code
+// Link a printer's helper. It makes its own key and shows a pairing code
 // (the key's SHA-256); pasting that here is what lets that Mac take jobs.
 adminRouter.post('/link', async (req, res, next) => {
   try {
     const code = String(req.body?.pairingCode ?? '').trim().toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(code)) {
-      return res.status(400).json({ error: 'That is not a pairing code. Run the helper with "pair" on the shop Mac and paste what it prints.' });
+      return res.status(400).json({ error: 'That is not a pairing code. Run the helper with "pair" on the machine next to that printer and paste what it prints.' });
     }
     const slug = req.body?.printer == null ? DEFAULT_PRINTER : String(req.body.printer);
     // One key per printer: the same Mac may drive both, but it pairs once per
@@ -235,7 +236,7 @@ adminRouter.post('/link', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// ─── Helper on the shop Mac ──────────────────────────────────────────────
+// ─── Helper beside the printer ───────────────────────────────────────────
 // The key identifies WHICH printer's agent is calling, so every helper route
 // below knows what it is talking about. An agent that predates multi-printer
 // support sends the same key it always has and resolves to its own row
@@ -293,7 +294,7 @@ helperRouter.post('/checkin', async (req, res, next) => {
     // and a second agent will not also pick it up.
     const { rows } = await pool.query(
       `UPDATE keychain_print_jobs
-          SET status = 'building', detail = 'Building the model on the shop Mac…',
+          SET status = 'building', detail = 'Building the model on its helper…',
               printer_slug = $2, updated_at = NOW()
         WHERE id = (SELECT id FROM keychain_print_jobs j
                      WHERE j.status = 'queued' AND j.mode = ANY($1)
