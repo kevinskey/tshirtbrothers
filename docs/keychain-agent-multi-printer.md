@@ -30,31 +30,27 @@ unlinked by `keychain_multi_printer.sql`). Slugs are permanent — don't reuse o
 
 ## What the agent needs
 
-### 1. Pair once per printer
+### 1. Pair once per printer — no code change needed
 
-The page now tells the operator to run:
+Pairing works with the **unmodified agent**. `POST /link` takes the printer
+from the page's picker, not from the agent, so the agent never names a
+printer when pairing. On the jtown machine:
 
 ```
-~/3dprints/keychain-agent/agent.py pair --printer k2
+~/3dprints/keychain-agent/agent.py pair
 ```
 
-`--printer` does not exist yet — that flag is the ask. What it has to do is
-keep a **separate key per printer** rather than one key for the Mac, because
-the key is the only thing telling the server which printer a check-in
-describes. Two agents sharing one key would both report as the same printer
-and silently overwrite each other's status.
+then select **Creality K2 (jtown)** in the picker and paste the code.
 
-Since the printers are on separate networks this falls out naturally — each
-machine keeps its own key, e.g. `~/.keychain-agent/key-k1max` on the shop Mac
-and `~/.keychain-agent/key-k2` on the jtown machine. The server rejects a
-pairing code already in use by a different printer, so copying a key across
-fails loudly instead of quietly.
+The one requirement is that each helper has its **own key**, because the key
+is the only thing telling the server which printer a check-in describes. On a
+separate machine that is automatic — it generates its own key on first run.
+It only goes wrong if a helper folder is copied between machines, carrying the
+key with it; the server rejects a code already linked to another printer, so
+that fails loudly. Delete the copied key and pair again.
 
-The jtown machine does not have to be a Mac. The agent needs Python, whatever
-slicer it shells out to, and outbound internet — a Mac mini, a spare laptop or
-a Raspberry Pi all work, provided the slicer runs on it.
-
-The pairing code itself is unchanged: the SHA-256 of the key, 64 hex chars.
+(An earlier version of this doc, and the page itself, told you to run
+`pair --printer k2`. That flag does not exist and is not needed.)
 
 ### 2. Check-in is unchanged, with one new field in the reply
 
