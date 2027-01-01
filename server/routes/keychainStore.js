@@ -22,7 +22,9 @@ import { authenticate, adminOnly } from '../middleware/auth.js';
 import { requireShopOpen } from '../lib/shopStatus.js';
 import { parcelOunces, shippingChoicesForOunces } from '../lib/shippingRates.js';
 import { keychainQr, keychainName, keychainColors, KEYCHAIN_STYLES } from '../lib/keychainQr.js';
-import { keychainPricing, keychainVersion, keychainWeightOz, keychainEligibility, KEYCHAIN_PRICES } from '../lib/keychainStore.js';
+import {
+  keychainPricing, keychainVersion, keychainWeightOz, keychainEligibility, keychainCouponMode, couponText, KEYCHAIN_PRICES,
+} from '../lib/keychainStore.js';
 
 const router = Router();
 const STYLE_LABEL = { '2027': '2027 tag', 'sold-key': 'Key design', 'africa-ticket': 'African ticket' };
@@ -51,7 +53,18 @@ router.get('/me', authenticate, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-// Body: { version, style, name, qrText, colors, qty, delivery: 'pickup'|'ship', email? }
+// Check a coupon code before checkout. Signed-in only, so one use per customer can be enforced.
+router.post('/coupon', authenticate, async (req, res, next) => {
+  try {
+    const mode = await keychainCouponMode(pool, { code: req.body?.code, email: req.user.email, isAdmin: req.user.role === 'admin' });
+    res.json({ mode });
+  } catch (err) {
+    if (/code/.test(err.message)) return res.status(400).json({ error: err.message });
+    next(err);
+  }
+});
+
+// Body: { version, style, name, qrText, colors, qty, delivery: 'pickup'|'ship', email?, code? }
 router.post('/checkout', requireShopOpen(), async (req, res, next) => {
   try {
     const body = req.body ?? {};
@@ -76,7 +89,20 @@ router.post('/checkout', requireShopOpen(), async (req, res, next) => {
 
     // The free one needs a signed-in account, so nobody can claim it with someone else's email.
     const elig = user ? await keychainEligibility(pool, email) : { freeAvailable: false };
-    const price = keychainPricing({ version, qty: body.qty, freeAvailable: elig.freeAvailable });
+    let coupon = null;
+    if (couponText(body.code)) {
+      if (!user) return res.status(401).json({ error: 'Sign in to use a code.' });
+      try {
+        coupon = await keychainCouponMode(pool, { code: body.code, email, isAdmin: user.role === 'admin' });
+      } catch (err) {
+        if (/code/.test(err.message)) return res.status(400).json({ error: err.message });
+        throw err;
+      }
+    }
+    const price = keychainPricing({ version, qty: body.qty, freeAvailable: elig.freeAvailable, coupon });
+    if (coupon && price.couponUnits === 0) {
+      return res.status(400).json({ error: 'This code is for the tap keychain. Remove it to order the AirTag version.' });
+    }
     if (body.expectFree && price.freeUnits === 0) {
       return res.status(409).json({ error: 'Your free keychain is not available on this order. Refresh the page to see the price.' });
     }
@@ -98,15 +124,17 @@ router.post('/checkout', requireShopOpen(), async (req, res, next) => {
       const { rows } = await pool.query(
         `INSERT INTO keychain_orders
            (status, user_id, customer_email, customer_name, version, style, name, qr_text, colors,
-            qty, free_units, unit_price_cents, delivery, total_cents)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14) RETURNING *`,
+            qty, free_units, unit_price_cents, delivery, total_cents, coupon_units, coupon_unlimited)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
         [free ? 'paid' : 'pending', user?.id ?? null, email, user?.name ?? null, version, style, name,
           qr.text, JSON.stringify(colors), price.qty, price.freeUnits, price.unitCents, delivery,
-          price.subtotalCents],
+          price.subtotalCents, price.couponUnits, coupon === 'all'],
       );
       order = rows[0];
     } catch (err) {
-      if (err.code === '23505') return res.status(409).json({ error: 'Your free keychain has already been claimed.' });
+      if (err.code === '23505') {
+        return res.status(409).json({ error: /coupon/.test(err.constraint || '') ? 'You have already used this code.' : 'Your free keychain has already been claimed.' });
+      }
       throw err;
     }
 
@@ -120,6 +148,7 @@ router.post('/checkout', requireShopOpen(), async (req, res, next) => {
     });
     const lineItems = [];
     if (price.freeUnits) lineItems.push(line(`${label} (your free gift)`, 0, price.freeUnits));
+    if (price.couponUnits) lineItems.push(line(`${label} (code applied)`, 0, price.couponUnits));
     if (price.paidUnits) lineItems.push(line(label, price.unitCents, price.paidUnits));
 
     const shipping = delivery === 'ship'
@@ -193,6 +222,29 @@ adminRouter.get('/', async (_req, res, next) => {
       `SELECT * FROM keychain_orders WHERE status <> 'pending' ORDER BY (status = 'paid') DESC, created_at DESC LIMIT 200`,
     );
     res.json({ orders: rows });
+  } catch (err) { next(err); }
+});
+
+// The private coupon code: see it, change it, or turn it off (empty code).
+adminRouter.get('/coupon', async (_req, res, next) => {
+  try {
+    const { rows } = await pool.query(`SELECT code FROM keychain_coupon WHERE id = 1`);
+    res.json({ code: rows[0]?.code ?? '' });
+  } catch (err) { next(err); }
+});
+
+adminRouter.put('/coupon', async (req, res, next) => {
+  try {
+    const code = couponText(req.body?.code);
+    if (code && !/^[a-z0-9-]{4,30}$/.test(code)) return res.status(400).json({ error: 'Use 4 to 30 letters, numbers or dashes.' });
+    if (!code) await pool.query(`DELETE FROM keychain_coupon WHERE id = 1`);
+    else {
+      await pool.query(
+        `INSERT INTO keychain_coupon (id, code) VALUES (1, $1)
+         ON CONFLICT (id) DO UPDATE SET code = EXCLUDED.code, updated_at = NOW()`, [code],
+      );
+    }
+    res.json({ code });
   } catch (err) { next(err); }
 });
 

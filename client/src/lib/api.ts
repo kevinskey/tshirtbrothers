@@ -2611,7 +2611,7 @@ export interface KeychainOrder {
   customer_email: string; customer_name: string | null;
   version: 'tap' | 'airtag'; style: '2027' | 'sold-key' | 'africa-ticket';
   name: string; qr_text: string; colors: Record<'top' | 'face' | 'middle' | 'back', string>;
-  qty: number; free_units: number; unit_price_cents: number;
+  qty: number; free_units: number; coupon_units: number; unit_price_cents: number;
   delivery: 'pickup' | 'ship'; shipping_cents: number; total_cents: number;
   shipping_address: { line1?: string; line2?: string; city?: string; state?: string; postal_code?: string } | null;
   created_at: string;
@@ -2627,7 +2627,7 @@ export async function fetchKeychainGiftStatus() {
 
 export async function checkoutKeychain(data: {
   version: 'tap' | 'airtag'; style: string; name: string; qrText: string; colors: Record<string, string>;
-  qty: number; delivery: 'pickup' | 'ship'; email?: string; expectFree?: boolean;
+  qty: number; delivery: 'pickup' | 'ship'; email?: string; expectFree?: boolean; code?: string;
 }) {
   return request<{ ordered?: true; checkoutUrl?: string; orderId: number }>('/keychain-store/checkout', {
     method: 'POST', headers: getAuthHeaders(), body: JSON.stringify(data),
@@ -2640,4 +2640,17 @@ export async function fetchKeychainOrders() {
 
 export async function setKeychainOrderStatus(id: number, status: 'paid' | 'done' | 'cancelled') {
   return authRequest<KeychainOrder>(`/admin/keychain-orders/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) });
+}
+
+/** Check the private coupon code: 'one' = one tap keychain free, 'all' = whole order (admins). */
+export async function checkKeychainCoupon(code: string) {
+  return authRequest<{ mode: 'one' | 'all' }>('/keychain-store/coupon', { method: 'POST', body: JSON.stringify({ code }) });
+}
+
+export async function fetchKeychainCoupon() {
+  return authRequest<{ code: string }>('/admin/keychain-orders/coupon');
+}
+
+export async function saveKeychainCoupon(code: string) {
+  return authRequest<{ code: string }>('/admin/keychain-orders/coupon', { method: 'PUT', body: JSON.stringify({ code }) });
 }
