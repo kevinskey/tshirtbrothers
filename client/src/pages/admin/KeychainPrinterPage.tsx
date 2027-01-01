@@ -13,6 +13,7 @@ import {
   type KeychainQr, type KeychainJob, type KeychainPrinterLink,
 } from '@/lib/api';
 import { KEY_OUTLINE } from './keychainKeyShape';
+import { TICKET_OUTLINE, TICKET_ART } from './keychainTicketShape';
 
 const MAX_NAME = 32;
 
@@ -45,22 +46,34 @@ const DEFAULT_COLORS: BandColors = { back: 'black', middle: 'white', face: 'beig
 
 // The designs. 'sold-key' is a thin key-shaped tag in two colours (the key and
 // its lettering) with a 25 mm tap sticker sealed inside; it has no back/middle band.
-type Style = '2027' | 'sold-key';
-const STYLES: { key: Style; label: string; blurb: string; colors: BandColors; bands: Band[]; size: string; minutes: number }[] = [
+type Style = '2027' | 'sold-key' | 'africa-ticket';
+const STYLES: { key: Style; label: string; blurb: string; colors: BandColors; bands: Band[]; size: string; minutes: number; nameLabel: string }[] = [
   { key: '2027', label: '2027 tag', blurb: 'AirTag + tap-disc pockets',
     colors: DEFAULT_COLORS, bands: ['top', 'face', 'middle', 'back'],
-    size: 'Actual size 4.06 × 1.5 in, just under half an inch thick. The name is cut through the bar.', minutes: 45 },
+    size: 'Actual size 4.06 × 1.5 in, just under half an inch thick. The name is cut through the bar.', minutes: 45, nameLabel: 'Name on the bar' },
   { key: 'sold-key', label: 'Key design', blurb: 'Thin key shape, tap sticker inside',
     colors: { back: 'gold', middle: 'gold', face: 'gold', top: 'black' }, bands: ['top', 'face'],
-    size: 'Actual size 5.1 × 1.8 in, about an eighth of an inch thick. A 25 mm tap sticker is sealed inside the round head.', minutes: 22 },
+    size: 'Actual size 5.1 × 1.8 in (the blade is 0.7 in tall), about an eighth of an inch thick. A 25 mm tap sticker is sealed inside the round head.', minutes: 22, nameLabel: 'Business name' },
+  { key: 'africa-ticket', label: 'African ticket', blurb: 'Acacia tree, ticket stub QR',
+    colors: { back: 'orange', middle: 'orange', face: 'orange', top: 'black' }, bands: ['top', 'face'],
+    size: 'Actual size 4.4 × 1.6 in, about an eighth of an inch thick. A 25 mm tap sticker is sealed inside behind the QR code.', minutes: 28, nameLabel: 'Business name' },
 ];
 const KEY_BAND_LABELS: Partial<Record<Band, { label: string; hint: string }>> = {
   top: { label: 'Lettering and QR', hint: 'the raised parts' },
   face: { label: 'Key', hint: 'the whole key' },
 };
+const TICKET_BAND_LABELS: Partial<Record<Band, { label: string; hint: string }>> = {
+  top: { label: 'Artwork, lettering and QR', hint: 'the raised parts' },
+  face: { label: 'Ticket', hint: 'the whole ticket' },
+};
+// The ticket's name area (mm, origin top-left) and lettering — same as keychain_ticket.py.
+// Herculanum ships with macOS; other devices fall back to a similar-width face for the preview.
+const TICKET_NAME = { x0: 29.5, x1: 76, yc: 20, cap1: 8, oneMin: 5, cap2: 6.2, gap: 2.2, capRatio: 0.578 };
+const TICKET_FONT = "Herculanum, 'Trattatello', 'Papyrus', fantasy";
+const TICKET_QR = { x: 81.25, y: 6.25, w: 27.5 };
 // Where the name sits on the key's blade (mm, origin at the head centre) — same as keychain_key.py.
-// The name has the whole blade, so its letters can be bigger than on the 2027 tag.
-const KEY_NAME = { x0: 26, x1: 103.5, yc: 1.6, cap1: 9, oneMin: 5.5, cap2: 6.5, gap: 2 };
+// The name box on the blade, under the teeth (y is down here). The name is sized as big as fits it.
+const KEY_NAME = { x0: 25, x1: 102.5, y0: -5.15, y1: 7.7, gapRatio: 0.3, fill: 0.97 };
 const KEY_QR = { x: -12.75, y: -13.75, w: 27.5 };
 const BANDS: { key: Band; label: string; hint: string }[] = [
   { key: 'top',    label: 'Numbers, name bar and QR', hint: 'the raised parts' },
@@ -108,10 +121,10 @@ const MIN_CAP = 2.6;           // thinner than this will not engrave cleanly
 
 let measureCtx: CanvasRenderingContext2D | null = null;
 /** Width of `text` in bold Arial, in font-size units. */
-function nameWidth(text: string): number {
+function measureName(text: string, font: string = `bold 200px ${NAME_FONT}`): number {
   measureCtx ??= document.createElement('canvas').getContext('2d');
   if (!measureCtx) return text.length * 0.7;
-  measureCtx.font = `bold 200px ${NAME_FONT}`;
+  measureCtx.font = font;
   return measureCtx.measureText(text).width / 200;
 }
 
@@ -119,9 +132,11 @@ interface NameLayout { lines: string[]; cap: number; long: boolean }
 function nameLayout(
   text: string, normalW: number = BAR.w, longW: number = BAR.longW,
   cap1: number = NAME_CAP, oneMin: number = ONE_LINE_MIN, capTwo: number = TWO_CAP,
+  font?: string, capRatio: number = ARIAL_CAP,
 ): NameLayout {
+  const nameWidth = (t: string) => measureName(t, font);
   if (!text) return { lines: [''], cap: cap1, long: false };
-  const capFor = (w: number, room: number) => ((room - 2 * NAME_PAD) / w) * ARIAL_CAP;
+  const capFor = (w: number, room: number) => ((room - 2 * NAME_PAD) / w) * capRatio;
   const whole = nameWidth(text);
   if (capFor(whole, normalW) >= cap1) return { lines: [text], cap: cap1, long: false };
   const cap = Math.min(cap1, capFor(whole, longW));
@@ -198,14 +213,28 @@ function KeychainPreview({ qr, layout, colors }: { qr: KeychainQr | null; layout
   );
 }
 
+/** Key design: the biggest one- or two-line layout that fits the name box (name_fit in keychain_key.py). */
+function keyNameFit(text: string): NameLayout {
+  const w = (KEY_NAME.x1 - KEY_NAME.x0) * KEY_NAME.fill, h = KEY_NAME.y1 - KEY_NAME.y0;
+  const width = (t: string) => Math.max(measureName(t) / ARIAL_CAP, 0.01);    // per mm of capital height
+  if (!text) return { lines: [''], cap: h, long: false };
+  let best: NameLayout = { lines: [text], cap: Math.min(h, w / width(text)), long: false };
+  [...text].forEach((ch, i) => {
+    if (ch !== ' ') return;
+    const a = text.slice(0, i), b = text.slice(i + 1);
+    const cap = Math.min(h / (2 + KEY_NAME.gapRatio), w / Math.max(width(a), width(b)));
+    if (cap > best.cap) best = { lines: [a, b], cap, long: false };
+  });
+  return best;
+}
+
 /** The key-shaped tag: QR in the head, the name raised along the blade. */
 function KeyPreview({ qr, layout, colors }: { qr: KeychainQr | null; layout: NameLayout; colors: BandColors }) {
   const key = hexOf(colors.face), ink = hexOf(colors.top);
   const two = layout.lines.length === 2;
-  const xc = (KEY_NAME.x0 + KEY_NAME.x1) / 2;
-  const lineYs = two
-    ? [KEY_NAME.yc - (layout.cap + KEY_NAME.gap) / 2, KEY_NAME.yc + (layout.cap + KEY_NAME.gap) / 2]
-    : [KEY_NAME.yc];
+  const xc = (KEY_NAME.x0 + KEY_NAME.x1) / 2, yc = (KEY_NAME.y0 + KEY_NAME.y1) / 2;
+  const gap = layout.cap * KEY_NAME.gapRatio;
+  const lineYs = two ? [yc - (layout.cap + gap) / 2, yc + (layout.cap + gap) / 2] : [yc];
   const mod = qr ? KEY_QR.w / qr.size : 0;
   return (
     <svg viewBox="-26 -26 135 52" className="w-full h-auto" role="img" aria-label="Key tag preview">
@@ -219,6 +248,32 @@ function KeyPreview({ qr, layout, colors }: { qr: KeychainQr | null; layout: Nam
         ? <rect key={`${r}-${c}`} x={KEY_QR.x + c * mod} y={KEY_QR.y + r * mod} width={mod + 0.03} height={mod + 0.03} fill={ink} />
         : null)))
         : <text x={KEY_QR.x + KEY_QR.w / 2} y={1} textAnchor="middle" fontSize={3} fill={ink} opacity={0.6}>QR code</text>}
+    </svg>
+  );
+}
+
+/** The African ticket: tree and borders from the model, the name in the middle, QR in the stub. */
+function TicketPreview({ qr, layout, colors }: { qr: KeychainQr | null; layout: NameLayout; colors: BandColors }) {
+  const face = hexOf(colors.face), ink = hexOf(colors.top);
+  const two = layout.lines.length === 2;
+  const xc = (TICKET_NAME.x0 + TICKET_NAME.x1) / 2;
+  const lineYs = two
+    ? [TICKET_NAME.yc - (layout.cap + TICKET_NAME.gap) / 2, TICKET_NAME.yc + (layout.cap + TICKET_NAME.gap) / 2]
+    : [TICKET_NAME.yc];
+  const mod = qr ? TICKET_QR.w / qr.size : 0;
+  return (
+    <svg viewBox="-2 -2 116 44" className="w-full h-auto" role="img" aria-label="Ticket tag preview">
+      <path d={TICKET_OUTLINE} transform="translate(0.6 0.8)" fill="#00000030" fillRule="evenodd" />
+      <path d={TICKET_OUTLINE} fill={face} stroke="#555" strokeWidth={0.25} fillRule="evenodd" />
+      <path d={TICKET_ART} fill={ink} fillRule="evenodd" />
+      {layout.lines.map((line, i) => (
+        <text key={i} x={xc} y={lineYs[i]! + layout.cap / 2} textAnchor="middle"
+          fontFamily={TICKET_FONT} fontSize={layout.cap / TICKET_NAME.capRatio} fill={ink} stroke={ink} strokeWidth={0.3}>{line}</text>
+      ))}
+      {qr ? qr.rows.map((row, r) => row.split('').map((v, c) => (v === '1'
+        ? <rect key={`${r}-${c}`} x={TICKET_QR.x + c * mod} y={TICKET_QR.y + r * mod} width={mod + 0.03} height={mod + 0.03} fill={ink} />
+        : null)))
+        : <text x={TICKET_QR.x + TICKET_QR.w / 2} y={21} textAnchor="middle" fontSize={3} fill={ink} opacity={0.6}>QR code</text>}
     </svg>
   );
 }
@@ -278,18 +333,22 @@ export default function KeychainPrinterPage() {
   const cleanName = name.replace(/\s+/g, ' ').trim().toUpperCase();
   const styleInfo = STYLES.find((s) => s.key === style) ?? STYLES[0]!;
   const isKey = style === 'sold-key';
-  const keyNameW = KEY_NAME.x1 - KEY_NAME.x0 + 2 * NAME_PAD;
+  const isTicket = style === 'africa-ticket';
+  const thin = isKey || isTicket;      // two colours, tap sticker sealed inside
+  const ticketNameW = TICKET_NAME.x1 - TICKET_NAME.x0 + 2 * NAME_PAD;
   const layout = useMemo(
-    () => (isKey ? nameLayout(cleanName, keyNameW, keyNameW, KEY_NAME.cap1, KEY_NAME.oneMin, KEY_NAME.cap2) : nameLayout(cleanName)),
-    [cleanName, isKey, keyNameW],
+    () => (isKey ? keyNameFit(cleanName)
+      : isTicket ? nameLayout(cleanName, ticketNameW, ticketNameW, TICKET_NAME.cap1, TICKET_NAME.oneMin, TICKET_NAME.cap2, `200px ${TICKET_FONT}`, TICKET_NAME.capRatio)
+        : nameLayout(cleanName)),
+    [cleanName, isKey, isTicket, ticketNameW],
   );
   const nameTooSmall = layout.cap < MIN_CAP;
   // What happens at the printer, in order. The key starts in its own colour,
   // stops for the tap sticker, then for the lettering colour.
-  const plan = isKey
+  const plan = thin
     ? { start: colors.face, changes: colors.top === colors.face ? [] : [colors.top] }
     : filamentPlan(colors);
-  const stops = (isKey ? 1 : 0) + plan.changes.length;
+  const stops = (thin ? 1 : 0) + plan.changes.length;
   const sameTopFace = colors.top === colors.face;
   const qrContrast = contrast(hexOf(colors.top), hexOf(colors.face));
   const list = (items: string[]) => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', then ')}, then ${items[items.length - 1]}`);
@@ -452,6 +511,8 @@ export default function KeychainPrinterPage() {
                 <div className="max-w-md mx-auto lg:max-w-none">
                   {isKey ? (
                     <KeyPreview qr={qrCurrent ? qr : null} layout={layout} colors={colors} />
+                  ) : isTicket ? (
+                    <TicketPreview qr={qrCurrent ? qr : null} layout={layout} colors={colors} />
                   ) : (
                     <>
                       <KeychainPreview qr={qrCurrent ? qr : null} layout={layout} colors={colors} />
@@ -471,7 +532,7 @@ export default function KeychainPrinterPage() {
           <div className="lg:col-span-2 rounded-lg border border-gray-200 bg-white p-4 space-y-4">
             <div>
               <div className="block text-sm font-semibold text-gray-900 mb-1">Design</div>
-              <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Design">
+              <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Design">
                 {STYLES.map((s) => (
                   <button key={s.key} type="button" role="radio" aria-checked={style === s.key}
                     onClick={() => { if (style !== s.key) { setStyle(s.key); setColors(s.colors); setConfirmed(false); } }}
@@ -483,7 +544,7 @@ export default function KeychainPrinterPage() {
               </div>
             </div>
             <div>
-              <label htmlFor="kc-name" className="block text-sm font-semibold text-gray-900 mb-1">{isKey ? 'Business name' : 'Name on the bar'}</label>
+              <label htmlFor="kc-name" className="block text-sm font-semibold text-gray-900 mb-1">{styleInfo.nameLabel}</label>
               <input id="kc-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={40}
                 className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm uppercase" />
               <div className={`mt-1 text-xs ${cleanName.length > MAX_NAME || nameTooSmall ? 'text-red-600' : 'text-gray-500'}`}>
@@ -491,7 +552,7 @@ export default function KeychainPrinterPage() {
                   ? `Too long by ${cleanName.length - MAX_NAME}.`
                   : nameTooSmall
                     ? 'Too long to engrave clearly. Shorten it, or add a space so it can break onto two lines.'
-                    : `Prints in capitals, ${layout.cap.toFixed(1)} mm tall${layout.lines.length === 2 ? ', on two lines' : ''}. ${isKey ? 'Long names go onto two lines.' : 'Long names get a longer bar, then a second line.'}`}
+                    : `Prints in capitals, ${layout.cap.toFixed(1)} mm tall${layout.lines.length === 2 ? ', on two lines' : ''}. ${isKey ? 'Sized to fill the blade, on one line or two.' : thin ? 'Long names go onto two lines.' : 'Long names get a longer bar, then a second line.'}`}
               </div>
             </div>
             <div>
@@ -506,7 +567,7 @@ export default function KeychainPrinterPage() {
             <div>
               <div className="block text-sm font-semibold text-gray-900 mb-1">Colours</div>
               <div className="space-y-3">
-                {BANDS.filter((b) => styleInfo.bands.includes(b.key)).map((b) => (isKey ? { ...b, ...KEY_BAND_LABELS[b.key] } : b)).map((band) => (
+                {BANDS.filter((b) => styleInfo.bands.includes(b.key)).map((b) => (isKey ? { ...b, ...KEY_BAND_LABELS[b.key] } : isTicket ? { ...b, ...TICKET_BAND_LABELS[b.key] } : b)).map((band) => (
                   <div key={band.key}>
                     <div className="text-sm text-gray-800">
                       {band.label}: <span className="font-semibold">{KEYCHAIN_COLORS[colors[band.key]]?.label}</span>
@@ -540,7 +601,7 @@ export default function KeychainPrinterPage() {
               <div className="font-semibold text-gray-900 mb-1">This print needs you at the printer</div>
               {stops === 0
                 ? `It prints start to finish in ${plan.start}, with no filament changes. About ${styleInfo.minutes} minutes.`
-                : isKey
+                : thin
                   ? `It starts in ${plan.start} and pauses a few minutes in: drop a 25 mm tap sticker into the round pocket, sticky side down, and press resume (no sticker? just resume).${plan.changes.length ? ` It pauses once more near the end to change to ${plan.changes[0]}.` : ''} About ${styleInfo.minutes} minutes of printing, plus the stops.`
                   : `It starts in ${plan.start}, then pauses ${plan.changes.length === 1 ? 'once' : plan.changes.length === 2 ? 'twice' : 'three times'} for a filament change: ${list(plan.changes)}. Load the colour and press resume on the printer each time. About ${styleInfo.minutes} minutes of printing, plus the changes.`}
             </div>
@@ -559,7 +620,7 @@ export default function KeychainPrinterPage() {
               {saving || awaitingFile != null ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />} Save file
             </button>
             <div className="text-xs text-gray-500">
-              Save file downloads a zip without printing: the print-ready file for the K1 Max, a colour 3MF and the STL{isKey ? '' : 's'}.
+              Save file downloads a zip without printing: the print-ready file for the K1 Max, a colour 3MF and the STL{thin ? '' : 's'}.
               {link && !link.online && ' It needs the shop Mac connected, because that is where the file is built.'}
             </div>
             {!canPrint && !sending && (
@@ -580,7 +641,7 @@ export default function KeychainPrinterPage() {
           {jobs.map((j) => (
             <div key={j.id} className="px-4 py-3 flex flex-wrap items-center gap-3">
               <div className="flex-1 min-w-[200px]">
-                <div className="text-sm font-semibold text-gray-900">{j.name}{j.style === 'sold-key' && <span className="font-normal text-gray-500"> &middot; Key design</span>}</div>
+                <div className="text-sm font-semibold text-gray-900">{j.name}{j.style !== '2027' && <span className="font-normal text-gray-500"> &middot; {STYLES.find((s) => s.key === j.style)?.label}</span>}</div>
                 <div className="text-xs text-gray-500 break-all">{j.qr_text}</div>
                 {j.detail && <div className="text-xs text-gray-600 mt-0.5">{j.detail}</div>}
               </div>
