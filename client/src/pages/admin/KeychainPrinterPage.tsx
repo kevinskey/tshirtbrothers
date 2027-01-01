@@ -4,7 +4,7 @@
 // the print through /api/admin/keychain-printer; a helper on the shop Mac
 // picks it up, builds the model, and sends it to the printer. The status
 // strip at the top says whether that Mac and the printer are ready.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ArrowLeft, Printer, Loader2, KeyRound, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react';
@@ -13,27 +13,67 @@ import {
   type KeychainQr, type KeychainJob, type KeychainPrinterLink,
 } from '@/lib/api';
 
-const MAX_NAME = 22;
+const MAX_NAME = 32;
 
 // Keychain face in millimetres — the same numbers the model is built from
 // (~/3dprints/keychain-2027-tracker/keychain_rect.py on the shop Mac).
 const W = 103, H = 38.1;
 const BEIGE = '#d8c3a0', GROOVE = '#a98f66', BLACK = '#151515';
 const DIGITS = { x: 13.5, w: 48.7, top: 4, h: 21.1 };
-const BAR = { x: 2.5, y: 28.6, w: 59.7, h: 7 };
+const BAR = { x: 2.5, bottom: 35.6, w: 59.7, longW: 64.7, h: 7, twoH: 11.5 };
 const QR = { zone: 68.2, zoneW: 32.3, x: 70.6, y: 5.3, w: 27.5 };
 const HOLE = { x: 6.1, y: 6.1, r: 2.5 };
 
-function KeychainPreview({ name, qr }: { name: string; qr: KeychainQr | null }) {
-  const nameRef = useRef<SVGTextElement>(null);
-  const [squeeze, setSqueeze] = useState<number | undefined>(undefined);
-  const maxName = BAR.w - 3;
-  useLayoutEffect(() => {
-    const el = nameRef.current;
-    if (!el) return;
-    el.removeAttribute('textLength');
-    setSqueeze(el.getComputedTextLength() > maxName ? maxName : undefined);
-  }, [name, maxName]);
+// How the name sits in the bar — the same rules the model uses (name_layout in
+// keychain_rect.py), so what shows here is what gets engraved:
+//   1. one line of full-size capitals in a bar as wide as the 2027;
+//   2. a longer name stretches the bar out to the QR square, then the letters shrink;
+//   3. if that would make them smaller than 3.4 mm and there is a space to
+//      break at, it goes on two lines in a taller bar and the 2027 gets shorter.
+const NAME_FONT = 'Arial, Helvetica, sans-serif';
+const ARIAL_CAP = 0.716;       // capital height as a share of the font size
+const NAME_CAP = 4.25, NAME_PAD = 1.5, ONE_LINE_MIN = 3.4, TWO_CAP = 3.9, TWO_GAP = 1.3;
+const MIN_CAP = 2.6;           // thinner than this will not engrave cleanly
+
+let measureCtx: CanvasRenderingContext2D | null = null;
+/** Width of `text` in bold Arial, in font-size units. */
+function nameWidth(text: string): number {
+  measureCtx ??= document.createElement('canvas').getContext('2d');
+  if (!measureCtx) return text.length * 0.7;
+  measureCtx.font = `bold 200px ${NAME_FONT}`;
+  return measureCtx.measureText(text).width / 200;
+}
+
+interface NameLayout { lines: string[]; cap: number; long: boolean }
+function nameLayout(text: string): NameLayout {
+  if (!text) return { lines: [''], cap: NAME_CAP, long: false };
+  const capFor = (w: number, room: number) => ((room - 2 * NAME_PAD) / w) * ARIAL_CAP;
+  const whole = nameWidth(text);
+  if (capFor(whole, BAR.w) >= NAME_CAP) return { lines: [text], cap: NAME_CAP, long: false };
+  const cap = Math.min(NAME_CAP, capFor(whole, BAR.longW));
+  const one = { lines: [text], cap, long: true };
+  const spaces = [...text].flatMap((ch, i) => (ch === ' ' ? [i] : []));
+  if (cap >= ONE_LINE_MIN || spaces.length === 0) return one;
+  let best: [string, string] = ['', '']; let bestW = Infinity;
+  for (const i of spaces) {
+    const a = text.slice(0, i), b = text.slice(i + 1);
+    const w = Math.max(nameWidth(a), nameWidth(b));
+    if (w < bestW) { bestW = w; best = [a, b]; }
+  }
+  const cap2 = Math.min(TWO_CAP, capFor(bestW, BAR.longW));
+  return cap2 > cap ? { lines: best, cap: cap2, long: true } : one;
+}
+
+function KeychainPreview({ name, qr, layout }: { name: string; qr: KeychainQr | null; layout: NameLayout }) {
+  const two = layout.lines.length === 2;
+  const barH = two ? BAR.twoH : BAR.h;
+  const barW = layout.long ? BAR.longW : BAR.w;
+  const barY = BAR.bottom - barH;
+  const digitsH = two ? H - 5 - barH - 3.5 : DIGITS.h;
+  const fontSize = layout.cap / ARIAL_CAP;
+  const lineYs = two
+    ? [barY + barH / 2 - (layout.cap + TWO_GAP) / 2, barY + barH / 2 + (layout.cap + TWO_GAP) / 2]
+    : [barY + barH / 2];
 
   const mod = qr ? QR.w / qr.size : 0;
   return (
@@ -60,19 +100,21 @@ function KeychainPreview({ name, qr }: { name: string; qr: KeychainQr | null }) 
       {/* smooth beige wherever something sits on the face */}
       <rect x={QR.zone} y={(H - QR.zoneW) / 2} width={QR.zoneW} height={QR.zoneW} fill={BEIGE} />
       <circle cx={HOLE.x} cy={HOLE.y} r={HOLE.r + 1.6} fill={BEIGE} />
-      <rect x={BAR.x - 0.6} y={BAR.y - 0.6} width={BAR.w + 1.2} height={BAR.h + 1.2} rx={1.8} fill={BEIGE} />
+      <rect x={BAR.x - 0.6} y={barY - 0.6} width={barW + 1.2} height={barH + 1.2} rx={1.8} fill={BEIGE} />
       <circle cx={HOLE.x} cy={HOLE.y} r={HOLE.r} fill="#8c8f94" stroke="#555" strokeWidth={0.2} />
       <text
-        x={DIGITS.x} y={DIGITS.top + DIGITS.h} textLength={DIGITS.w} lengthAdjust="spacingAndGlyphs"
+        transform={`translate(${DIGITS.x} ${DIGITS.top + digitsH}) scale(1 ${digitsH / DIGITS.h})`}
+        textLength={DIGITS.w} lengthAdjust="spacingAndGlyphs"
         fontFamily="Impact, 'Haettenschweiler', 'Arial Narrow Bold', sans-serif" fontSize={26.7}
         fill={BLACK} stroke={BEIGE} strokeWidth={1.2} strokeLinejoin="round" paintOrder="stroke"
       >2027</text>
-      <rect x={BAR.x} y={BAR.y} width={BAR.w} height={BAR.h} rx={1.2} fill={BLACK} />
-      <text
-        ref={nameRef} x={BAR.x + BAR.w / 2} y={BAR.y + BAR.h / 2 + 2.2} textAnchor="middle"
-        textLength={squeeze} lengthAdjust="spacingAndGlyphs"
-        fontFamily="Arial, Helvetica, sans-serif" fontWeight={700} fontSize={6.15} fill={BEIGE}
-      >{name}</text>
+      <rect x={BAR.x} y={barY} width={barW} height={barH} rx={1.2} fill={BLACK} />
+      {layout.lines.map((line, i) => (
+        <text
+          key={i} x={BAR.x + barW / 2} y={lineYs[i]! + layout.cap / 2} textAnchor="middle"
+          fontFamily={NAME_FONT} fontWeight={700} fontSize={fontSize} fill={BEIGE}
+        >{line}</text>
+      ))}
       {qr ? qr.rows.map((row, r) => row.split('').map((v, c) => (v === '1'
         ? <rect key={`${r}-${c}`} x={QR.x + c * mod} y={QR.y + r * mod} width={mod + 0.03} height={mod + 0.03} fill={BLACK} />
         : null)))
@@ -114,6 +156,8 @@ export default function KeychainPrinterPage() {
   const [showLink, setShowLink] = useState(false);
 
   const cleanName = name.replace(/\s+/g, ' ').trim().toUpperCase();
+  const layout = useMemo(() => nameLayout(cleanName), [cleanName]);
+  const nameTooSmall = layout.cap < MIN_CAP;
 
   const load = useCallback(async () => {
     try {
@@ -146,7 +190,7 @@ export default function KeychainPrinterPage() {
   const ready = readiness(link);
   const active = jobs.find((j) => j.status === 'queued' || j.status === 'building' || j.status === 'printing');
   const qrCurrent = !!qr && qr.text === qrText.trim();
-  const canPrint = ready.ok && !active && !!cleanName && cleanName.length <= MAX_NAME && qrCurrent && confirmed && !sending;
+  const canPrint = ready.ok && !active && !!cleanName && cleanName.length <= MAX_NAME && !nameTooSmall && qrCurrent && confirmed && !sending;
 
   async function onPrint() {
     setSending(true);
@@ -227,7 +271,7 @@ export default function KeychainPrinterPage() {
         <div className="grid lg:grid-cols-5 gap-6">
           <div className="lg:col-span-3 rounded-lg border border-gray-200 bg-white p-4">
             <div className="rounded-md bg-[#bfc3ca] p-4">
-              <KeychainPreview name={cleanName} qr={qrCurrent ? qr : null} />
+              <KeychainPreview name={cleanName} qr={qrCurrent ? qr : null} layout={layout} />
             </div>
             <p className="mt-3 text-xs text-gray-500">
               Actual size 4.06 &times; 1.5 in, just under half an inch thick. The name is cut through the black bar. Screen fonts are close, not exact.
@@ -240,10 +284,12 @@ export default function KeychainPrinterPage() {
               <label htmlFor="kc-name" className="block text-sm font-semibold text-gray-900 mb-1">Name on the bar</label>
               <input id="kc-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={40}
                 className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm uppercase" />
-              <div className={`mt-1 text-xs ${cleanName.length > MAX_NAME ? 'text-red-600' : 'text-gray-500'}`}>
+              <div className={`mt-1 text-xs ${cleanName.length > MAX_NAME || nameTooSmall ? 'text-red-600' : 'text-gray-500'}`}>
                 {cleanName.length > MAX_NAME
-                  ? `Too long by ${cleanName.length - MAX_NAME}. Letters get too thin to print past ${MAX_NAME} characters.`
-                  : `${cleanName.length} of ${MAX_NAME} characters. Prints in capitals.`}
+                  ? `Too long by ${cleanName.length - MAX_NAME}.`
+                  : nameTooSmall
+                    ? 'Too long to engrave clearly. Shorten it, or add a space so it can break onto two lines.'
+                    : `Prints in capitals, ${layout.cap.toFixed(1)} mm tall${layout.lines.length === 2 ? ', on two lines' : ''}. Long names get a longer bar, then a second line.`}
               </div>
             </div>
             <div>
@@ -273,7 +319,7 @@ export default function KeychainPrinterPage() {
               <div className="text-xs text-gray-500">
                 {active ? 'A keychain is already on its way to the printer.'
                   : !ready.ok ? ready.title + '.'
-                  : !qrCurrent || !cleanName || cleanName.length > MAX_NAME ? 'Fix the name and QR code above.'
+                  : !qrCurrent || !cleanName || cleanName.length > MAX_NAME || nameTooSmall ? 'Fix the name and QR code above.'
                   : 'Tick the box once the bed is clear.'}
               </div>
             )}

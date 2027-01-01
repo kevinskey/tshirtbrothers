@@ -26,6 +26,6 @@ test('a link too long to print clearly is refused', () => {
 test('name is trimmed, collapsed and length-checked', () => {
   assert.equal(keychainName('  Tshirt   Brothers '), 'TSHIRT BROTHERS');
   assert.throws(() => keychainName(''), /Enter/);
-  assert.throws(() => keychainName('X'.repeat(23)), /22 characters/);
+  assert.throws(() => keychainName('X'.repeat(33)), /32 characters/);
   assert.throws(() => keychainName('Café ☕'), /plain letters/);
 });
