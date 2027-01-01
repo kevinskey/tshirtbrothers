@@ -69,6 +69,7 @@ import quoteAgentRouter from './routes/quoteAgent.js';
 import smsRouter, { publicRouter as smsInboundRouter } from './routes/sms.js';
 import orderDetailRouter from './routes/orderDetail.js';
 import pushRouter from './routes/push.js';
+import { adminRouter as keychainPrinterAdminRouter, helperRouter as keychainHelperRouter } from './routes/keychainPrinter.js';
 import { startMailSync } from './services/mailbox.js';
 import sitemapRouter from './routes/sitemap.js';
 import { startScheduler } from './services/scheduler.js';
@@ -204,6 +205,8 @@ app.use('/api/hero-slides', heroSlidesRouter);
 app.use('/api/admin/hero-slides', heroSlidesAdminRouter);
 app.use('/api/admin/prospects', prospectsAdminRouter);
 app.use('/api/push', pushRouter);
+app.use('/api/admin/keychain-printer', keychainPrinterAdminRouter); // 3D-printed keychain page
+app.use('/api/keychain-helper', keychainHelperRouter);              // the shop Mac that drives the printer
 
 // Health check
 app.get('/api/health', (req, res) => {
