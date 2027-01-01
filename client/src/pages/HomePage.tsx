@@ -1,3 +1,4 @@
+import ThankYouGiftBanner from '@/components/home/ThankYouGiftBanner';
 import Layout from '@/components/layout/Layout';
 import Seo from '@/components/Seo';
 import HeroSection from '@/components/home/HeroSection';
@@ -21,6 +22,7 @@ export default function HomePage() {
         path="/"
         alternates={{ en: '/', es: '/es', 'x-default': '/' }}
       />
+      <ThankYouGiftBanner />
       <HeroSection />
       <SalesPopup />
       
