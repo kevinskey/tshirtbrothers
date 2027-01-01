@@ -14,7 +14,7 @@ export default function ThankYouGiftBanner() {
         </h2>
         <p className="mt-4 text-base sm:text-lg text-gray-200 max-w-2xl mx-auto">
           A keychain we 3D-print for you, with your business name and a QR code that opens your link.
-          If you ordered from us before 2027, your first one is on us.
+          If you ordered from us before 2027, <strong className="font-black text-white">your first one is on us.</strong>
         </p>
         <div className="mt-6 inline-flex flex-wrap items-center justify-center gap-x-6 gap-y-2 rounded-xl bg-white/10 px-5 py-3 text-sm text-white">
           <span className="inline-flex items-center gap-2"><Gift className="h-4 w-4 text-green-400" /> One free for past customers</span>
