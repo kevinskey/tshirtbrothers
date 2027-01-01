@@ -31,6 +31,7 @@ export const SPA_ROUTE_PATTERNS = [
   '/admin/gangsheet/:id',
   '/admin/group-stores',
   '/admin/group-stores/:id',
+  '/admin/keychain-printer',
   '/admin/order/:quoteId',
   '/admin/post-office',
   '/admin/store-order/:id',

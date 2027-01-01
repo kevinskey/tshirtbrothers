@@ -2544,3 +2544,36 @@ export async function runCompetitorBenchmarks() {
     { method: 'POST' },
   );
 }
+
+// ─── 3D-printed keychain (/admin/keychain-printer) ──────────────────────
+export interface KeychainQr { text: string; size: number; version: number; moduleMm: number; rows: string[] }
+export interface KeychainJob {
+  id: number; name: string; qr_text: string;
+  status: 'queued' | 'building' | 'printing' | 'done' | 'failed' | 'cancelled' | 'expired';
+  detail: string | null; progress: number | null;
+  created_at: string; updated_at: string; finished_at: string | null;
+}
+export interface KeychainPrinterLink {
+  linked: boolean; online: boolean; lastSeenAt: string | null;
+  printer: { reachable: boolean; busy: boolean; state: number | null; progress: number | null; file: string | null } | null;
+}
+
+export async function fetchKeychainQr(text: string) {
+  return authRequest<KeychainQr>(`/admin/keychain-printer/qr?text=${encodeURIComponent(text)}`);
+}
+
+export async function fetchKeychainPrinter() {
+  return authRequest<{ link: KeychainPrinterLink; jobs: KeychainJob[]; queueTtlMinutes: number }>('/admin/keychain-printer');
+}
+
+export async function printKeychain(data: { name: string; qrText: string; confirmed: boolean }) {
+  return authRequest<{ job: KeychainJob }>('/admin/keychain-printer/jobs', { method: 'POST', body: JSON.stringify(data) });
+}
+
+export async function cancelKeychainJob(id: number) {
+  return authRequest<{ ok: true }>(`/admin/keychain-printer/jobs/${id}/cancel`, { method: 'POST' });
+}
+
+export async function linkKeychainPrinter(pairingCode: string) {
+  return authRequest<{ ok: true }>('/admin/keychain-printer/link', { method: 'POST', body: JSON.stringify({ pairingCode }) });
+}

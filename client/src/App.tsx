@@ -77,6 +77,7 @@ const InvoiceViewPage = lazy(() => import('@/pages/InvoiceViewPage'));
 const LocalBusinessesPage = lazy(() => import('@/pages/LocalBusinessesPage'));
 const MockupApprovalPage = lazy(() => import('@/pages/MockupApprovalPage'));
 const PostOfficePage = lazy(() => import('@/pages/admin/PostOfficePage'));
+const KeychainPrinterPage = lazy(() => import('@/pages/admin/KeychainPrinterPage'));
 const PrivacyPage = lazy(() => import('@/pages/PrivacyPage'));
 const ProLoginPage = lazy(() => import('@/pages/ProLoginPage'));
 const QualityTiersPage = lazy(() => import('@/pages/QualityTiersPage'));
@@ -281,6 +282,7 @@ function App() {
           <Route path="/admin/store-orders" element={<AdminStoreOrdersPage />} />
           <Route path="/admin/store-order/:id" element={<AdminStoreOrderPage />} />
           <Route path="/admin/post-office" element={<PostOfficePage />} />
+          <Route path="/admin/keychain-printer" element={<KeychainPrinterPage />} />
           <Route path="/admin/group-stores/:id" element={<AdminGroupStoreDetailPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Routes>

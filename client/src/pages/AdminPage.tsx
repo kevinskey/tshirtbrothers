@@ -310,6 +310,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     // to the DTF order queue, so the queue doesn't need its own nav row.
     { key: 'vendor-send', label: 'File Sender', icon: Send, to: '/admin/vendor-send' },
     { key: 'post-office', label: 'Post Office', icon: Truck, to: '/admin/post-office' },
+    { key: 'keychain-printer', label: 'Keychain Printer', icon: Printer, to: '/admin/keychain-printer' },
     { key: 'embroidery',label: 'Embroidery',       icon: Sparkles },
     { key: 'stitch-estimator', label: 'Stitch Estimator', icon: Calculator, to: '/stitch-estimator' },
     { key: 'fonts',     label: 'Custom Fonts',     icon: Type },
