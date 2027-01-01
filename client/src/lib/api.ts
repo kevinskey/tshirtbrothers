@@ -2551,6 +2551,7 @@ export interface KeychainJob {
   id: number; name: string; qr_text: string;
   status: 'queued' | 'building' | 'printing' | 'done' | 'failed' | 'cancelled' | 'expired';
   detail: string | null; progress: number | null;
+  mode: 'print' | 'file'; has_file: boolean;
   created_at: string; updated_at: string; finished_at: string | null;
 }
 export interface KeychainPrinterLink {
@@ -2566,7 +2567,7 @@ export async function fetchKeychainPrinter() {
   return authRequest<{ link: KeychainPrinterLink; jobs: KeychainJob[]; queueTtlMinutes: number }>('/admin/keychain-printer');
 }
 
-export async function printKeychain(data: { name: string; qrText: string; colors: Record<string, string>; confirmed: boolean }) {
+export async function printKeychain(data: { name: string; qrText: string; colors: Record<string, string>; confirmed: boolean; mode?: 'print' | 'file' }) {
   return authRequest<{ job: KeychainJob }>('/admin/keychain-printer/jobs', { method: 'POST', body: JSON.stringify(data) });
 }
 
@@ -2576,4 +2577,19 @@ export async function cancelKeychainJob(id: number) {
 
 export async function linkKeychainPrinter(pairingCode: string) {
   return authRequest<{ ok: true }>('/admin/keychain-printer/link', { method: 'POST', body: JSON.stringify({ pairingCode }) });
+}
+
+/** Download the zip the shop Mac built for a job (needs the admin token, so it can't be a plain link). */
+export async function downloadKeychainFile(id: number) {
+  const res = await fetch(`${API_BASE}/admin/keychain-printer/jobs/${id}/file`, { headers: getAuthHeaders() });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Download failed' }));
+    throw new Error((err as { error?: string }).error ?? 'Download failed');
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ?? `keychain-${id}.zip`;
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }

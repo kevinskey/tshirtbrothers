@@ -17,7 +17,7 @@
  *   - a queued job nobody picked up within QUEUE_TTL_MIN expires rather than
  *     starting hours later on a bed that is no longer clear.
  */
-import { Router } from 'express';
+import express, { Router } from 'express';
 import crypto from 'node:crypto';
 import { authenticate, adminOnly } from '../middleware/auth.js';
 import pool from '../db.js';
@@ -29,6 +29,9 @@ export const helperRouter = Router();
 const QUEUE_TTL_MIN = 10;
 const HELPER_ONLINE_SEC = 45;
 const ACTIVE = ['queued', 'building', 'printing'];
+const KEEP_FILES = 20; // newest jobs whose zip is kept for download
+const JOB_COLS = `id, name, qr_text, colors, mode, status, detail, progress, created_at, updated_at, finished_at,
+                  (file_zip IS NOT NULL) AS has_file`;
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
@@ -68,8 +71,7 @@ adminRouter.get('/', async (req, res, next) => {
   try {
     await expireStale();
     const { rows } = await pool.query(
-      `SELECT id, name, qr_text, colors, status, detail, progress, created_at, updated_at, finished_at
-         FROM keychain_print_jobs ORDER BY id DESC LIMIT 20`,
+      `SELECT ${JOB_COLS} FROM keychain_print_jobs ORDER BY id DESC LIMIT 20`,
     );
     res.json({ link: await linkState(), jobs: rows, queueTtlMinutes: QUEUE_TTL_MIN });
   } catch (err) { next(err); }
@@ -85,31 +87,40 @@ adminRouter.post('/jobs', async (req, res, next) => {
     } catch (err) {
       return res.status(400).json({ error: err.message });
     }
-    if (req.body?.confirmed !== true) {
+    // 'file' only builds the files for download; nothing is sent to the printer,
+    // so it needs the shop Mac but not a clear bed or a free printer.
+    const mode = req.body?.mode === 'file' ? 'file' : 'print';
+    if (mode === 'print' && req.body?.confirmed !== true) {
       return res.status(400).json({ error: `Confirm the bed is clear and ${colors.back} filament is loaded first.` });
     }
     await expireStale();
     const link = await linkState();
     if (!link.online) {
-      return res.status(409).json({ error: 'The shop Mac is not connected, so nothing can be sent to the printer right now.' });
+      return res.status(409).json({
+        error: mode === 'file'
+          ? 'The shop Mac is not connected, and it is the one that builds the file.'
+          : 'The shop Mac is not connected, so nothing can be sent to the printer right now.',
+      });
     }
-    if (!link.printer?.reachable) {
-      return res.status(409).json({ error: 'The shop Mac cannot reach the printer. Check that the printer is on.' });
-    }
-    if (link.printer?.busy) {
-      return res.status(409).json({ error: 'The printer is busy with another print.' });
-    }
-    const { rows: active } = await pool.query(
-      'SELECT id FROM keychain_print_jobs WHERE status = ANY($1) LIMIT 1', [ACTIVE],
-    );
-    if (active.length) {
-      return res.status(409).json({ error: 'A keychain is already on its way to the printer. Wait for it to finish.' });
+    if (mode === 'print') {
+      if (!link.printer?.reachable) {
+        return res.status(409).json({ error: 'The shop Mac cannot reach the printer. Check that the printer is on.' });
+      }
+      if (link.printer?.busy) {
+        return res.status(409).json({ error: 'The printer is busy with another print.' });
+      }
+      const { rows: active } = await pool.query(
+        "SELECT id FROM keychain_print_jobs WHERE mode = 'print' AND status = ANY($1) LIMIT 1", [ACTIVE],
+      );
+      if (active.length) {
+        return res.status(409).json({ error: 'A keychain is already on its way to the printer. Wait for it to finish.' });
+      }
     }
     const { rows } = await pool.query(
-      `INSERT INTO keychain_print_jobs (name, qr_text, qr_rows, colors, created_by)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, name, qr_text, colors, status, detail, progress, created_at, updated_at, finished_at`,
-      [name, qr.text, JSON.stringify(qr.rows), JSON.stringify(colors), req.user.id ?? null],
+      `INSERT INTO keychain_print_jobs (name, qr_text, qr_rows, colors, mode, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING ${JOB_COLS}`,
+      [name, qr.text, JSON.stringify(qr.rows), JSON.stringify(colors), mode, req.user.id ?? null],
     );
     res.status(201).json({ job: rows[0] });
   } catch (err) { next(err); }
@@ -127,6 +138,20 @@ adminRouter.post('/jobs/:id/cancel', async (req, res, next) => {
     );
     if (!rows.length) return res.status(409).json({ error: 'That print has already left the queue. Stop it at the printer.' });
     res.json({ ok: true });
+  } catch (err) { next(err); }
+});
+
+// The zip the shop Mac built for a job (print-ready file, colour 3MF, STLs).
+adminRouter.get('/jobs/:id/file', async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(
+      'SELECT file_zip, file_name FROM keychain_print_jobs WHERE id = $1', [Number(req.params.id) || 0],
+    );
+    if (!rows[0]?.file_zip) return res.status(404).json({ error: 'That file is no longer kept. Save it again to rebuild it.' });
+    const safe = String(rows[0].file_name || 'keychain.zip').replace(/[^A-Za-z0-9._-]/g, '_');
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${safe}"`);
+    res.send(rows[0].file_zip);
   } catch (err) { next(err); }
 });
 
@@ -177,14 +202,25 @@ helperRouter.post('/checkin', async (req, res, next) => {
       'UPDATE keychain_printer_link SET last_seen_at = NOW(), printer = $1 WHERE id = 1', [JSON.stringify(printer)],
     );
     await expireStale();
-    if (!printer.reachable || printer.busy || req.body?.ready !== true) return res.json({ job: null });
+    // `accepts` says what the helper can take right now: while it is watching a
+    // print it still takes 'file' jobs. (Older helpers send ready: true.)
+    const accepts = Array.isArray(req.body?.accepts)
+      ? req.body.accepts.filter((m) => m === 'print' || m === 'file')
+      : (req.body?.ready === true ? ['print'] : []);
+    const canPrint = accepts.includes('print') && printer.reachable && !printer.busy;
+    const modes = accepts.filter((m) => m === 'file' || canPrint);
+    if (!modes.length) return res.json({ job: null });
     const { rows } = await pool.query(
       `UPDATE keychain_print_jobs
           SET status = 'building', detail = 'Building the model on the shop Mac…', updated_at = NOW()
-        WHERE id = (SELECT id FROM keychain_print_jobs WHERE status = 'queued'
-                     ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
-          AND NOT EXISTS (SELECT 1 FROM keychain_print_jobs WHERE status IN ('building', 'printing'))
-        RETURNING id, name, qr_text, qr_rows, colors`,
+        WHERE id = (SELECT id FROM keychain_print_jobs j
+                     WHERE j.status = 'queued' AND j.mode = ANY($1)
+                       AND (j.mode = 'file' OR NOT EXISTS (
+                             SELECT 1 FROM keychain_print_jobs p
+                              WHERE p.mode = 'print' AND p.status IN ('building', 'printing')))
+                     ORDER BY j.id LIMIT 1 FOR UPDATE SKIP LOCKED)
+        RETURNING id, name, qr_text, qr_rows, colors, mode`,
+      [modes],
     );
     res.json({ job: rows[0] ?? null });
   } catch (err) { next(err); }
@@ -207,6 +243,31 @@ helperRouter.post('/jobs/:id', async (req, res, next) => {
       [Number(req.params.id) || 0, status, detail, progress, finished],
     );
     if (!rows.length) return res.status(409).json({ error: 'That job is not in progress.' });
+    res.json({ ok: true });
+  } catch (err) { next(err); }
+});
+
+// The helper sends back the zip it built. Raw bytes; only the newest
+// KEEP_FILES zips are kept so the table does not grow without end.
+helperRouter.post('/jobs/:id/file', express.raw({ type: 'application/zip', limit: '25mb' }), async (req, res, next) => {
+  try {
+    if (!Buffer.isBuffer(req.body) || req.body.length < 4 || req.body.subarray(0, 2).toString() !== 'PK') {
+      return res.status(400).json({ error: 'Expected a zip file.' });
+    }
+    const id = Number(req.params.id) || 0;
+    const fileName = String(req.query.name || 'keychain.zip').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80);
+    const { rows } = await pool.query(
+      `UPDATE keychain_print_jobs SET file_zip = $2, file_name = $3, updated_at = NOW()
+        WHERE id = $1 AND status IN ('building', 'printing') RETURNING id`,
+      [id, req.body, fileName],
+    );
+    if (!rows.length) return res.status(409).json({ error: 'That job is not in progress.' });
+    await pool.query(
+      `UPDATE keychain_print_jobs SET file_zip = NULL
+        WHERE file_zip IS NOT NULL
+          AND id NOT IN (SELECT id FROM keychain_print_jobs WHERE file_zip IS NOT NULL ORDER BY id DESC LIMIT $1)`,
+      [KEEP_FILES],
+    );
     res.json({ ok: true });
   } catch (err) { next(err); }
 });
