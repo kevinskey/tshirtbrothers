@@ -1,8 +1,15 @@
 # Keychain agent: what changes for two printers
 
-The server and the admin page now drive more than one printer. The agent on
-the shop Mac (`~/3dprints/keychain-agent/agent.py`) is the remaining half, and
-it is not in this repo.
+The server and the admin page now drive more than one printer. The agent
+(`~/3dprints/keychain-agent/agent.py`) is the remaining half, and it is not in
+this repo.
+
+**The two printers are on different networks** — the K1 Max at the shop, the
+K2 on jtown. That is fine and needs no VPN or port forwarding: an agent only
+makes outbound HTTPS calls to tshirtbrothers.com and polls for work, so the
+printers never have to reach each other or be reachable from outside. What it
+does mean is that each printer needs its own always-on machine beside it
+running its own agent — one Mac cannot drive both from the shop.
 
 **Nothing here is urgent.** The existing agent keeps working untouched: it
 authenticates as before, checks in as before, and takes any job that is either
@@ -37,10 +44,15 @@ the key is the only thing telling the server which printer a check-in
 describes. Two agents sharing one key would both report as the same printer
 and silently overwrite each other's status.
 
-If the same Mac drives both, that means a key file per printer, e.g.
-`~/.keychain-agent/key-k1max` and `~/.keychain-agent/key-k2`, and one agent
-process per printer. The server rejects a pairing code already in use by a
-different printer, so a copied key fails loudly instead of quietly.
+Since the printers are on separate networks this falls out naturally — each
+machine keeps its own key, e.g. `~/.keychain-agent/key-k1max` on the shop Mac
+and `~/.keychain-agent/key-k2` on the jtown machine. The server rejects a
+pairing code already in use by a different printer, so copying a key across
+fails loudly instead of quietly.
+
+The jtown machine does not have to be a Mac. The agent needs Python, whatever
+slicer it shells out to, and outbound internet — a Mac mini, a spare laptop or
+a Raspberry Pi all work, provided the slicer runs on it.
 
 The pairing code itself is unchanged: the SHA-256 of the key, 64 hex chars.
 

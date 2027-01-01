@@ -18,7 +18,7 @@ import { STYLES, filamentPlan, useKeychainDesign, KeychainStage, KeychainFields 
 const NAVY = '#1f2a44';   // TSB navy, as on the Christmas gift page
 
 const STATUS: Record<KeychainJob['status'], { label: string; cls: string }> = {
-  queued:    { label: 'Waiting for the shop Mac', cls: 'bg-amber-100 text-amber-800' },
+  queued:    { label: 'Waiting for its helper',  cls: 'bg-amber-100 text-amber-800' },
   building:  { label: 'Building',                 cls: 'bg-blue-100 text-blue-800' },
   printing:  { label: 'Printing',                 cls: 'bg-blue-100 text-blue-800' },
   done:      { label: 'Printed',                  cls: 'bg-green-100 text-green-800' },
@@ -30,11 +30,13 @@ const STATUS: Record<KeychainJob['status'], { label: string; cls: string }> = {
 function readiness(link: KeychainPrinterLink | null): { ok: boolean; short: string; title: string; body: string } {
   if (!link) return { ok: false, short: 'Checking…', title: 'Checking the printer…', body: '' };
   const name = link.label || 'printer';
-  if (!link.linked) return { ok: false, short: 'Not linked', title: `No Mac is linked to the ${name} yet`, body: 'Link its Mac below before printing.' };
-  if (!link.online) return { ok: false, short: 'Mac offline', title: `The Mac for the ${name} is not connected`, body: 'It has to be awake and on the same Wi-Fi as the printer.' };
-  if (!link.printer?.reachable) return { ok: false, short: 'Printer off', title: `That Mac cannot reach the ${name}`, body: 'Check that the printer is switched on.' };
+  // "helper", not "shop Mac": the printers are on different networks, each
+  // with its own machine running the agent.
+  if (!link.linked) return { ok: false, short: 'Not linked', title: `No helper is linked to the ${name} yet`, body: 'Link its helper below before printing.' };
+  if (!link.online) return { ok: false, short: 'Helper offline', title: `The helper for the ${name} is not connected`, body: 'It has to be awake and on the same network as that printer.' };
+  if (!link.printer?.reachable) return { ok: false, short: 'Printer off', title: `That helper cannot reach the ${name}`, body: 'Check that the printer is switched on.' };
   if (link.printer.busy) return { ok: false, short: link.printer.progress != null ? `Busy ${link.printer.progress}%` : 'Busy', title: `The ${name} is busy`, body: link.printer.progress != null ? `Current print is ${link.printer.progress}% done.` : '' };
-  return { ok: true, short: 'Ready', title: `${name} ready`, body: 'Its Mac is connected and the printer is free.' };
+  return { ok: true, short: 'Ready', title: `${name} ready`, body: 'Its helper is connected and the printer is free.' };
 }
 
 export default function KeychainPrinterPage() {
@@ -124,7 +126,7 @@ export default function KeychainPrinterPage() {
     try {
       const { job } = await printKeychain({ name: cleanName, qrText: qrText.trim(), colors, confirmed: false, mode: 'file', style, printer: printerSlug ?? undefined });
       setAwaitingFile(job.id);
-      toast.success('Building the file on the shop Mac. It will download in a few seconds.');
+      toast.success(`Building the file on the ${link?.label ?? 'printer'}’s helper. It will download in a few seconds.`);
       await load();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not build the file');
@@ -225,13 +227,13 @@ export default function KeychainPrinterPage() {
               </div>
             </div>
             <div className="text-sm font-semibold text-gray-900 mb-1 flex items-center gap-1.5">
-              <KeyRound className="w-3.5 h-3.5" /> {link?.linked ? 'Re-link' : 'Link'} the Mac for the {link?.label ?? 'printer'}
+              <KeyRound className="w-3.5 h-3.5" /> {link?.linked ? 'Re-link' : 'Link'} the helper for the {link?.label ?? 'printer'}
             </div>
             <p className="text-sm text-gray-600 mb-3">
-              On the Mac that sits on that printer&rsquo;s Wi-Fi, run{' '}
+              On a machine on the same network as that printer, run{' '}
               <code className="bg-gray-100 px-1 py-0.5 rounded text-xs">~/3dprints/keychain-agent/agent.py pair --printer {link?.slug ?? 'k1max'}</code>{' '}
-              in Terminal and paste the code it prints. Each printer needs its own code, even if the same Mac drives both.
-              Linking again replaces whatever was paired to the {link?.label ?? 'printer'}.
+              in Terminal and paste the code it prints. Each printer needs its own helper and its own code &mdash; they do not
+              have to be on the same network as each other, or as this site. Linking again replaces whatever was paired to the {link?.label ?? 'printer'}.
             </p>
             <div className="flex gap-2">
               <input value={pairingCode} onChange={(e) => setPairingCode(e.target.value)} placeholder="Pairing code"
