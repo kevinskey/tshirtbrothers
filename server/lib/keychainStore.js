@@ -27,12 +27,40 @@ export function keychainVersion(version, style) {
   return null;
 }
 
-/** What an order costs before shipping. The free one is always a tap keychain. */
-export function keychainPricing({ version, qty, freeAvailable }) {
+/**
+ * What an order costs before shipping. The free gift is always a tap keychain.
+ * `coupon` is how the private code applies: 'one' takes one more tap keychain
+ * off (a customer's single use), 'all' zeroes the whole order (an admin).
+ */
+export function keychainPricing({ version, qty, freeAvailable, coupon = null }) {
   const unit = KEYCHAIN_PRICES[version];
   const n = Math.min(Math.max(parseInt(qty, 10) || 1, 1), KEYCHAIN_MAX_QTY);
   const freeUnits = freeAvailable && version === 'tap' ? 1 : 0;
-  return { qty: n, unitCents: unit, freeUnits, paidUnits: n - freeUnits, subtotalCents: (n - freeUnits) * unit };
+  const couponUnits = coupon === 'all' ? n - freeUnits
+    : coupon === 'one' && version === 'tap' ? Math.min(1, n - freeUnits) : 0;
+  const paidUnits = n - freeUnits - couponUnits;
+  return { qty: n, unitCents: unit, freeUnits, couponUnits, paidUnits, subtotalCents: paidUnits * unit };
+}
+
+export const couponText = (code) => String(code ?? '').trim().toLowerCase();
+
+/**
+ * How the code applies for this person: 'all' for an admin (no limit),
+ * 'one' for a customer who has not used it. Throws a message for the
+ * customer otherwise.
+ */
+export async function keychainCouponMode(db, { code, email, isAdmin }) {
+  const given = couponText(code);
+  const { rows } = await db.query(`SELECT code FROM keychain_coupon WHERE id = 1`);
+  if (!given || !rows[0] || couponText(rows[0].code) !== given) throw new Error('That code is not valid.');
+  if (isAdmin) return 'all';
+  const used = await db.query(
+    `SELECT 1 FROM keychain_orders
+      WHERE LOWER(customer_email) = $1 AND coupon_units > 0 AND NOT coupon_unlimited AND status IN ('paid','done') LIMIT 1`,
+    [String(email || '').trim().toLowerCase()],
+  );
+  if (used.rows.length) throw new Error('You have already used this code.');
+  return 'one';
 }
 
 // Before 2027, shop time (Eastern).

@@ -10,7 +10,7 @@ import { toast } from 'sonner';
 import { ArrowLeft, Printer, Loader2, KeyRound, CheckCircle2, AlertTriangle, XCircle, Download } from 'lucide-react';
 import {
   fetchKeychainQr, fetchKeychainPrinter, printKeychain, cancelKeychainJob, linkKeychainPrinter, downloadKeychainFile,
-  fetchKeychainOrders, setKeychainOrderStatus,
+  fetchKeychainOrders, setKeychainOrderStatus, fetchKeychainCoupon, saveKeychainCoupon,
   type KeychainJob, type KeychainPrinterLink, type KeychainOrder,
 } from '@/lib/api';
 import { STYLES, filamentPlan, useKeychainDesign, KeychainStage, KeychainFields } from '@/components/keychain/KeychainDesigner';
@@ -54,6 +54,8 @@ export default function KeychainPrinterPage() {
   const [printerSlug, setPrinterSlug] = useState<string | null>(null);
   const [jobs, setJobs] = useState<KeychainJob[]>([]);
   const [orders, setOrders] = useState<KeychainOrder[]>([]);
+  const [couponCode, setCouponCode] = useState('');
+  const [savedCoupon, setSavedCoupon] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pairingCode, setPairingCode] = useState('');
   const [showLink, setShowLink] = useState(false);
@@ -153,6 +155,20 @@ export default function KeychainPrinterPage() {
     try { await cancelKeychainJob(id); toast.success('Cancelled'); }
     catch (err) { toast.error(err instanceof Error ? err.message : 'Could not cancel'); }
     await load();
+  }
+
+  useEffect(() => {
+    fetchKeychainCoupon().then((c) => { setCouponCode(c.code); setSavedCoupon(c.code); }).catch(() => {});
+  }, []);
+
+  async function onSaveCoupon() {
+    try {
+      const c = await saveKeychainCoupon(couponCode);
+      setCouponCode(c.code); setSavedCoupon(c.code);
+      toast.success(c.code ? 'Coupon code saved.' : 'Coupon code turned off.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not save the code');
+    }
   }
 
   // Put a customer's order into the designer, ready to print.
@@ -340,7 +356,7 @@ export default function KeychainPrinterPage() {
                   {o.customer_name ? `${o.customer_name}, ` : ''}{o.customer_email} &middot;{' '}
                   {o.delivery === 'pickup' ? 'Pickup'
                     : `Mail to ${[o.shipping_address?.line1, o.shipping_address?.line2, o.shipping_address?.city, o.shipping_address?.state, o.shipping_address?.postal_code].filter(Boolean).join(', ')}`}
-                  {' '}&middot; {o.free_units > 0 ? `${o.free_units} free, ` : ''}${(o.total_cents / 100).toFixed(2)} paid
+                  {' '}&middot; {o.free_units + (o.coupon_units ?? 0) > 0 ? `${o.free_units + (o.coupon_units ?? 0)} free${o.coupon_units ? ' (code)' : ''}, ` : ''}${(o.total_cents / 100).toFixed(2)} paid
                 </div>
               </div>
               <div className="text-xs text-gray-500">{new Date(o.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</div>
@@ -353,6 +369,20 @@ export default function KeychainPrinterPage() {
                 : <button onClick={() => void onOrderStatus(o.id, 'paid')} className="text-xs text-gray-500 hover:text-black">Reopen</button>}
             </div>
           ))}
+        </div>
+
+        <h2 className="mt-8 mb-2 text-xs font-black uppercase tracking-widest text-[#1f2a44]">Coupon code</h2>
+        <div className="rounded-2xl border border-gray-200 bg-white p-4 shadow-sm">
+          <div className="flex gap-2 max-w-md">
+            <input value={couponCode} onChange={(e) => setCouponCode(e.target.value)} placeholder="No code set" autoCapitalize="none" spellCheck={false}
+              className="flex-1 min-w-0 border border-gray-300 rounded-lg px-3 py-2 text-sm font-mono" />
+            <button onClick={() => void onSaveCoupon()} disabled={savedCoupon === null || couponCode.trim().toLowerCase() === savedCoupon}
+              className="px-4 py-2 rounded-lg bg-black text-white text-sm font-semibold disabled:opacity-40">Save</button>
+          </div>
+          <p className="mt-2 text-xs text-gray-500">
+            Private: it is not shown anywhere on the site. A signed-in customer can use it once, for one free tap keychain.
+            Signed in as an admin, it makes the whole order free, as many times as you like. Clear it and save to turn it off.
+          </p>
         </div>
 
         <h2 className="mt-8 mb-2 text-xs font-black uppercase tracking-widest text-[#1f2a44]">Recent prints</h2>
