@@ -223,7 +223,7 @@ adminRouter.post('/link', async (req, res, next) => {
     );
     if (dup.length) {
       return res.status(409).json({
-        error: `That pairing code is already used by the ${dup[0].label}. Run "pair" again on the Mac for this printer to get a separate code.`,
+        error: `That pairing code is already used by the ${dup[0].label}. Each printer needs a helper with its own key — delete this one's key file and run "pair" again to get a separate code.`,
       });
     }
     const { rows } = await pool.query(

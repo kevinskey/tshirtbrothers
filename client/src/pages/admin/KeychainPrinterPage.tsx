@@ -231,9 +231,15 @@ export default function KeychainPrinterPage() {
             </div>
             <p className="text-sm text-gray-600 mb-3">
               On a machine on the same network as that printer, run{' '}
-              <code className="bg-gray-100 px-1 py-0.5 rounded text-xs">~/3dprints/keychain-agent/agent.py pair --printer {link?.slug ?? 'k1max'}</code>{' '}
-              in Terminal and paste the code it prints. Each printer needs its own helper and its own code &mdash; they do not
-              have to be on the same network as each other, or as this site. Linking again replaces whatever was paired to the {link?.label ?? 'printer'}.
+              <code className="bg-gray-100 px-1 py-0.5 rounded text-xs">~/3dprints/keychain-agent/agent.py pair</code>{' '}
+              in Terminal and paste the code it prints here. Which printer it links to is whichever one is selected
+              above &mdash; the helper never names a printer, so it needs no changes to pair.
+            </p>
+            <p className="text-sm text-gray-600 mb-3">
+              Each printer needs its own helper with its <strong>own key</strong>, which is automatic on a separate
+              machine. They do not have to share a network with each other or with this site. Copying a helper folder
+              between machines copies its key too, and the same code cannot be linked twice &mdash; delete the copied
+              key and pair again if that happens. Linking again replaces whatever was paired to the {link?.label ?? 'printer'}.
             </p>
             <div className="flex gap-2">
               <input value={pairingCode} onChange={(e) => setPairingCode(e.target.value)} placeholder="Pairing code"
