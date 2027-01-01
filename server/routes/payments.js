@@ -110,6 +110,7 @@ import { recordActivity } from './events.js';
 import { parcelOunces, tierForOunces } from '../lib/shippingRates.js';
 import { sizeUpchargeCents } from '../lib/sizeUpcharges.js';
 import { requireShopOpen } from '../lib/shopStatus.js';
+import { captureKeychainOrder } from './keychainStore.js';
 
 // What a pickup-only buyer reads as their collection point on the Stripe
 // page. A group store collects at ITS OWN address, not at the TSB shop —
@@ -1500,6 +1501,16 @@ async function handleCheckoutSessionCompleted(session) {
   // JDS gifts-store purchase (routes/jdsStore.js). Record the order for
   // manual fulfillment on jdsindustries.com; idempotent on session id so
   // Stripe webhook retries can't double-log.
+  // 2027 Thank You Gift keychain (routes/keychainStore.js).
+  if (session.metadata?.keychain_order_id) {
+    try {
+      await captureKeychainOrder(session);
+    } catch (err) {
+      console.error('[Stripe Webhook] keychain order capture failed:', err);
+    }
+    return;
+  }
+
   if (jdsSku) {
     try {
       await pool.query(
