@@ -64,7 +64,7 @@ function nameLayout(text: string): NameLayout {
   return cap2 > cap ? { lines: best, cap: cap2, long: true } : one;
 }
 
-function KeychainPreview({ name, qr, layout }: { name: string; qr: KeychainQr | null; layout: NameLayout }) {
+function KeychainPreview({ qr, layout }: { qr: KeychainQr | null; layout: NameLayout }) {
   const two = layout.lines.length === 2;
   const barH = two ? BAR.twoH : BAR.h;
   const barW = layout.long ? BAR.longW : BAR.w;
@@ -271,7 +271,7 @@ export default function KeychainPrinterPage() {
         <div className="grid lg:grid-cols-5 gap-6">
           <div className="lg:col-span-3 rounded-lg border border-gray-200 bg-white p-4">
             <div className="rounded-md bg-[#bfc3ca] p-4">
-              <KeychainPreview name={cleanName} qr={qrCurrent ? qr : null} layout={layout} />
+              <KeychainPreview qr={qrCurrent ? qr : null} layout={layout} />
             </div>
             <p className="mt-3 text-xs text-gray-500">
               Actual size 4.06 &times; 1.5 in, just under half an inch thick. The name is cut through the black bar. Screen fonts are close, not exact.
