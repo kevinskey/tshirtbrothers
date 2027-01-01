@@ -29,11 +29,12 @@ const STATUS: Record<KeychainJob['status'], { label: string; cls: string }> = {
 
 function readiness(link: KeychainPrinterLink | null): { ok: boolean; short: string; title: string; body: string } {
   if (!link) return { ok: false, short: 'Checking…', title: 'Checking the printer…', body: '' };
-  if (!link.linked) return { ok: false, short: 'Not linked', title: 'No Mac is linked to the printer yet', body: 'Link the shop Mac below before printing.' };
-  if (!link.online) return { ok: false, short: 'Mac offline', title: 'The shop Mac is not connected', body: 'It has to be awake and on the same Wi-Fi as the printer.' };
-  if (!link.printer?.reachable) return { ok: false, short: 'Printer off', title: 'The shop Mac cannot reach the printer', body: 'Check that the printer is switched on.' };
-  if (link.printer.busy) return { ok: false, short: link.printer.progress != null ? `Busy ${link.printer.progress}%` : 'Busy', title: 'The printer is busy', body: link.printer.progress != null ? `Current print is ${link.printer.progress}% done.` : '' };
-  return { ok: true, short: 'Ready', title: 'Printer ready', body: 'The shop Mac is connected and the printer is free.' };
+  const name = link.label || 'printer';
+  if (!link.linked) return { ok: false, short: 'Not linked', title: `No Mac is linked to the ${name} yet`, body: 'Link its Mac below before printing.' };
+  if (!link.online) return { ok: false, short: 'Mac offline', title: `The Mac for the ${name} is not connected`, body: 'It has to be awake and on the same Wi-Fi as the printer.' };
+  if (!link.printer?.reachable) return { ok: false, short: 'Printer off', title: `That Mac cannot reach the ${name}`, body: 'Check that the printer is switched on.' };
+  if (link.printer.busy) return { ok: false, short: link.printer.progress != null ? `Busy ${link.printer.progress}%` : 'Busy', title: `The ${name} is busy`, body: link.printer.progress != null ? `Current print is ${link.printer.progress}% done.` : '' };
+  return { ok: true, short: 'Ready', title: `${name} ready`, body: 'Its Mac is connected and the printer is free.' };
 }
 
 export default function KeychainPrinterPage() {
@@ -45,7 +46,10 @@ export default function KeychainPrinterPage() {
   // A "Save file" job we are waiting on; its zip downloads by itself once the shop Mac has built it.
   const [awaitingFile, setAwaitingFile] = useState<number | null>(null);
   const downloaded = useRef<Set<number>>(new Set());
-  const [link, setLink] = useState<KeychainPrinterLink | null>(null);
+  const [printers, setPrinters] = useState<KeychainPrinterLink[]>([]);
+  // Which printer the next job goes to. Null until the first load tells us
+  // what exists; it then sticks to whatever was chosen.
+  const [printerSlug, setPrinterSlug] = useState<string | null>(null);
   const [jobs, setJobs] = useState<KeychainJob[]>([]);
   const [orders, setOrders] = useState<KeychainOrder[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -63,7 +67,15 @@ export default function KeychainPrinterPage() {
   const load = useCallback(async () => {
     try {
       const data = await fetchKeychainPrinter();
-      setLink(data.link); setJobs(data.jobs); setLoadError(null);
+      const list = data.printers ?? (data.link ? [data.link] : []);
+      setPrinters(list);
+      // First load picks a sensible default: one that is ready, else one with
+      // a Mac paired, else the first. After that the choice is the operator's.
+      setPrinterSlug((cur) => {
+        if (cur && list.some((p) => p.slug === cur)) return cur;
+        return (list.find((p) => readiness(p).ok) ?? list.find((p) => p.linked) ?? list[0])?.slug ?? null;
+      });
+      setJobs(data.jobs); setLoadError(null);
       void fetchKeychainOrders().then((o) => setOrders(o.orders)).catch(() => {});
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Could not load');
@@ -77,8 +89,13 @@ export default function KeychainPrinterPage() {
   }, [load]);
 
 
+  const link = printers.find((p) => p.slug === printerSlug) ?? null;
   const ready = readiness(link);
-  const active = jobs.find((j) => j.mode !== 'file' && (j.status === 'queued' || j.status === 'building' || j.status === 'printing'));
+  // An unclaimed job could still land on either printer, so it counts as
+  // active here regardless of which one is selected.
+  const active = jobs.find((j) => j.mode !== 'file'
+    && (j.status === 'queued' || j.status === 'building' || j.status === 'printing')
+    && (j.printer_slug == null || j.printer_slug === printerSlug));
 
   const canSave = designOk && !!link?.online && !saving && awaitingFile == null;
   const canPrint = ready.ok && !active && designOk && confirmed && !sending;
@@ -86,8 +103,8 @@ export default function KeychainPrinterPage() {
   async function onPrint() {
     setSending(true);
     try {
-      await printKeychain({ name: cleanName, qrText: qrText.trim(), colors, confirmed, style });
-      toast.success('Sent. The shop Mac will start the printer in about a minute.');
+      await printKeychain({ name: cleanName, qrText: qrText.trim(), colors, confirmed, style, printer: printerSlug ?? undefined });
+      toast.success(`Sent to the ${link?.label ?? 'printer'}. Its Mac will start the print in about a minute.`);
       setConfirmed(false);
       await load();
     } catch (err) {
@@ -105,7 +122,7 @@ export default function KeychainPrinterPage() {
   async function onSave() {
     setSaving(true);
     try {
-      const { job } = await printKeychain({ name: cleanName, qrText: qrText.trim(), colors, confirmed: false, mode: 'file', style });
+      const { job } = await printKeychain({ name: cleanName, qrText: qrText.trim(), colors, confirmed: false, mode: 'file', style, printer: printerSlug ?? undefined });
       setAwaitingFile(job.id);
       toast.success('Building the file on the shop Mac. It will download in a few seconds.');
       await load();
@@ -152,8 +169,8 @@ export default function KeychainPrinterPage() {
 
   async function onLink() {
     try {
-      await linkKeychainPrinter(pairingCode);
-      toast.success('Linked. It will show as connected within a few seconds.');
+      const r = await linkKeychainPrinter(pairingCode, printerSlug ?? undefined);
+      toast.success(`Linked to the ${r.printer}. It will show as connected within a few seconds.`);
       setPairingCode(''); setShowLink(false);
       await load();
     } catch (err) {
@@ -207,11 +224,14 @@ export default function KeychainPrinterPage() {
                 {ready.body && <div className="text-sm text-gray-600">{ready.body}</div>}
               </div>
             </div>
-            <div className="text-sm font-semibold text-gray-900 mb-1 flex items-center gap-1.5"><KeyRound className="w-3.5 h-3.5" /> {link?.linked ? 'Re-link the shop Mac' : 'Link the shop Mac'}</div>
+            <div className="text-sm font-semibold text-gray-900 mb-1 flex items-center gap-1.5">
+              <KeyRound className="w-3.5 h-3.5" /> {link?.linked ? 'Re-link' : 'Link'} the Mac for the {link?.label ?? 'printer'}
+            </div>
             <p className="text-sm text-gray-600 mb-3">
-              On the Mac that sits on the printer&rsquo;s Wi-Fi, run{' '}
-              <code className="bg-gray-100 px-1 py-0.5 rounded text-xs">~/3dprints/keychain-agent/agent.py pair</code>{' '}
-              in Terminal and paste the code it prints. Linking a new Mac unlinks the old one.
+              On the Mac that sits on that printer&rsquo;s Wi-Fi, run{' '}
+              <code className="bg-gray-100 px-1 py-0.5 rounded text-xs">~/3dprints/keychain-agent/agent.py pair --printer {link?.slug ?? 'k1max'}</code>{' '}
+              in Terminal and paste the code it prints. Each printer needs its own code, even if the same Mac drives both.
+              Linking again replaces whatever was paired to the {link?.label ?? 'printer'}.
             </p>
             <div className="flex gap-2">
               <input value={pairingCode} onChange={(e) => setPairingCode(e.target.value)} placeholder="Pairing code"
@@ -230,6 +250,31 @@ export default function KeychainPrinterPage() {
           </div>
 
           <div className="lg:col-span-2 rounded-2xl border border-gray-200 bg-white p-4 sm:p-5 space-y-5 shadow-sm">
+            {/* Which printer. Hidden when there is only one, so the common
+                single-printer case looks exactly as it did. */}
+            {printers.length > 1 && (
+              <div>
+                <div className="text-xs font-black uppercase tracking-widest text-[#1f2a44] mb-1.5">Printer</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {printers.map((p) => {
+                    const r = readiness(p);
+                    const on = p.slug === printerSlug;
+                    return (
+                      <button key={p.slug} onClick={() => { setPrinterSlug(p.slug); setConfirmed(false); }}
+                        title={r.title}
+                        className={`rounded-xl border-2 px-3 py-2 text-left transition ${on ? 'border-orange-500 bg-orange-50' : 'border-gray-200 bg-white hover:border-gray-300'}`}>
+                        <div className="text-sm font-black text-[#1f2a44] leading-tight">{p.label}</div>
+                        <div className="mt-0.5 flex items-center gap-1 text-[11px] font-semibold text-gray-600">
+                          <span className={`w-1.5 h-1.5 rounded-full ${r.ok ? 'bg-green-500' : 'bg-orange-400'}`} />
+                          {r.short}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <KeychainFields d={d} onTouched={() => setConfirmed(false)} />
 
             <div className="rounded-xl bg-orange-50 border border-orange-200 p-3 text-xs text-gray-700">
@@ -255,8 +300,8 @@ export default function KeychainPrinterPage() {
               {saving || awaitingFile != null ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />} Save file
             </button>
             <div className="text-xs text-gray-500">
-              Save file downloads a zip without printing: the print-ready file for the K1 Max, a colour 3MF and the STL{thin ? '' : 's'}.
-              {link && !link.online && ' It needs the shop Mac connected, because that is where the file is built.'}
+              Save file downloads a zip without printing: the print-ready file for the {link?.label ?? 'printer'}, a colour 3MF and the STL{thin ? '' : 's'}.
+              {link && !link.online && ' It needs that printer’s Mac connected, because that is where the file is built.'}
             </div>
             {!canPrint && !sending && (
               <div className="text-xs text-gray-500">
@@ -308,7 +353,14 @@ export default function KeychainPrinterPage() {
           {jobs.map((j) => (
             <div key={j.id} className="px-4 py-3 flex flex-wrap items-center gap-3">
               <div className="flex-1 min-w-[200px]">
-                <div className="text-sm font-semibold text-gray-900">{j.name}{j.style !== '2027' && <span className="font-normal text-gray-500"> &middot; {STYLES.find((s) => s.key === j.style)?.label}</span>}</div>
+                <div className="text-sm font-semibold text-gray-900">
+                  {j.name}
+                  {j.style !== '2027' && <span className="font-normal text-gray-500"> &middot; {STYLES.find((s) => s.key === j.style)?.label}</span>}
+                  {/* Only worth showing once there is more than one printer to confuse it with. */}
+                  {printers.length > 1 && j.printer_slug && (
+                    <span className="font-normal text-gray-500"> &middot; {printers.find((p) => p.slug === j.printer_slug)?.label ?? j.printer_slug}</span>
+                  )}
+                </div>
                 <div className="text-xs text-gray-500 break-all">{j.qr_text}</div>
                 {j.detail && <div className="text-xs text-gray-600 mt-0.5">{j.detail}</div>}
               </div>
