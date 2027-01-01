@@ -339,16 +339,22 @@ export default function KeychainPrinterPage() {
         )}
 
         <div className="grid lg:grid-cols-5 gap-6">
-          <div className="lg:col-span-3 rounded-lg border border-gray-200 bg-white p-4">
-            <div className="rounded-md bg-[#bfc3ca] p-4">
-              <KeychainPreview qr={qrCurrent ? qr : null} layout={layout} colors={colors} />
-              <div className="mt-3 text-[11px] text-gray-700">Edge view</div>
-              <EdgePreview colors={colors} />
+          {/* The preview stays on screen while the options scroll: pinned to the
+              top on a phone, beside the options on a wide screen. */}
+          <div className="lg:col-span-3 sticky top-0 z-10 self-start -mx-4 px-4 py-2 bg-gray-50 lg:mx-0 lg:px-0 lg:py-0 lg:top-4 lg:bg-transparent">
+            <div className="rounded-lg border border-gray-200 bg-white p-2 lg:p-4 shadow-sm lg:shadow-none">
+              <div className="rounded-md bg-[#bfc3ca] px-3 py-2 lg:p-4">
+                <div className="max-w-md mx-auto lg:max-w-none">
+                  <KeychainPreview qr={qrCurrent ? qr : null} layout={layout} colors={colors} />
+                  <div className="mt-1 lg:mt-3 text-[11px] text-gray-700">Edge view</div>
+                  <EdgePreview colors={colors} />
+                </div>
+              </div>
+              <p className="hidden lg:block mt-3 text-xs text-gray-500">
+                Actual size 4.06 &times; 1.5 in, just under half an inch thick. The name is cut through the bar. Screen fonts and colours are close, not exact.
+                {qrCurrent && qr && <> QR squares will be {qr.moduleMm} mm wide.</>}
+              </p>
             </div>
-            <p className="mt-3 text-xs text-gray-500">
-              Actual size 4.06 &times; 1.5 in, just under half an inch thick. The name is cut through the black bar. Screen fonts and colours are close, not exact.
-              {qrCurrent && qr && <> QR squares will be {qr.moduleMm} mm wide.</>}
-            </p>
           </div>
 
           <div className="lg:col-span-2 rounded-lg border border-gray-200 bg-white p-4 space-y-4">
@@ -375,19 +381,24 @@ export default function KeychainPrinterPage() {
 
             <div>
               <div className="block text-sm font-semibold text-gray-900 mb-1">Colours</div>
-              <div className="space-y-2">
+              <div className="space-y-3">
                 {BANDS.map((band) => (
-                  <div key={band.key} className="flex items-center gap-2">
-                    <span className="w-5 h-5 rounded-full border border-gray-400 shrink-0" style={{ backgroundColor: hexOf(colors[band.key]) }} />
-                    <label htmlFor={`kc-color-${band.key}`} className="flex-1 text-sm text-gray-800 leading-tight">
-                      {band.label}
-                      <span className="block text-xs text-gray-500">{band.hint}</span>
-                    </label>
-                    <select id={`kc-color-${band.key}`} value={colors[band.key]}
-                      onChange={(e) => { setColors((c) => ({ ...c, [band.key]: e.target.value })); setConfirmed(false); }}
-                      className="border border-gray-300 rounded-md px-2 py-1.5 text-sm">
-                      {Object.entries(KEYCHAIN_COLORS).map(([key, c]) => <option key={key} value={key}>{c.label}</option>)}
-                    </select>
+                  <div key={band.key}>
+                    <div className="text-sm text-gray-800">
+                      {band.label}: <span className="font-semibold">{KEYCHAIN_COLORS[colors[band.key]]?.label}</span>
+                      <span className="text-xs text-gray-500"> &middot; {band.hint}</span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap gap-1.5" role="radiogroup" aria-label={band.label}>
+                      {Object.entries(KEYCHAIN_COLORS).map(([key, c]) => {
+                        const on = colors[band.key] === key;
+                        return (
+                          <button key={key} type="button" role="radio" aria-checked={on} aria-label={c.label} title={c.label}
+                            onClick={() => { setColors((cur) => ({ ...cur, [band.key]: key })); setConfirmed(false); }}
+                            className={`w-7 h-7 rounded-full border ${on ? 'border-gray-900 ring-2 ring-orange-500 ring-offset-2' : 'border-gray-400 hover:scale-110'} transition`}
+                            style={{ backgroundColor: c.hex }} />
+                        );
+                      })}
+                    </div>
                   </div>
                 ))}
               </div>
