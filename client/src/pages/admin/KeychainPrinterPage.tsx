@@ -12,7 +12,7 @@ import {
   fetchKeychainQr, fetchKeychainPrinter, printKeychain, cancelKeychainJob, linkKeychainPrinter, downloadKeychainFile,
   type KeychainQr, type KeychainJob, type KeychainPrinterLink,
 } from '@/lib/api';
-import { KEY_OUTLINE, KEY_SOLD } from './keychainKeyShape';
+import { KEY_OUTLINE } from './keychainKeyShape';
 
 const MAX_NAME = 32;
 
@@ -50,7 +50,7 @@ const STYLES: { key: Style; label: string; blurb: string; colors: BandColors; ba
   { key: '2027', label: '2027 tag', blurb: 'AirTag + tap-disc pockets',
     colors: DEFAULT_COLORS, bands: ['top', 'face', 'middle', 'back'],
     size: 'Actual size 4.06 × 1.5 in, just under half an inch thick. The name is cut through the bar.', minutes: 45 },
-  { key: 'sold-key', label: 'Sold key', blurb: 'Thin tag, tap sticker inside',
+  { key: 'sold-key', label: 'Key design', blurb: 'Thin key shape, tap sticker inside',
     colors: { back: 'gold', middle: 'gold', face: 'gold', top: 'black' }, bands: ['top', 'face'],
     size: 'Actual size 5.1 × 1.8 in, about an eighth of an inch thick. A 25 mm tap sticker is sealed inside the round head.', minutes: 22 },
 ];
@@ -59,7 +59,8 @@ const KEY_BAND_LABELS: Partial<Record<Band, { label: string; hint: string }>> = 
   face: { label: 'Key', hint: 'the whole key' },
 };
 // Where the name sits on the key's blade (mm, origin at the head centre) — same as keychain_key.py.
-const KEY_NAME = { x0: 61.5, x1: 103.5, yc: 2.2 };
+// The name has the whole blade, so its letters can be bigger than on the 2027 tag.
+const KEY_NAME = { x0: 26, x1: 103.5, yc: 1.6, cap1: 9, oneMin: 5.5, cap2: 6.5, gap: 2 };
 const KEY_QR = { x: -12.75, y: -13.75, w: 27.5 };
 const BANDS: { key: Band; label: string; hint: string }[] = [
   { key: 'top',    label: 'Numbers, name bar and QR', hint: 'the raised parts' },
@@ -115,22 +116,25 @@ function nameWidth(text: string): number {
 }
 
 interface NameLayout { lines: string[]; cap: number; long: boolean }
-function nameLayout(text: string, normalW: number = BAR.w, longW: number = BAR.longW): NameLayout {
-  if (!text) return { lines: [''], cap: NAME_CAP, long: false };
+function nameLayout(
+  text: string, normalW: number = BAR.w, longW: number = BAR.longW,
+  cap1: number = NAME_CAP, oneMin: number = ONE_LINE_MIN, capTwo: number = TWO_CAP,
+): NameLayout {
+  if (!text) return { lines: [''], cap: cap1, long: false };
   const capFor = (w: number, room: number) => ((room - 2 * NAME_PAD) / w) * ARIAL_CAP;
   const whole = nameWidth(text);
-  if (capFor(whole, normalW) >= NAME_CAP) return { lines: [text], cap: NAME_CAP, long: false };
-  const cap = Math.min(NAME_CAP, capFor(whole, longW));
+  if (capFor(whole, normalW) >= cap1) return { lines: [text], cap: cap1, long: false };
+  const cap = Math.min(cap1, capFor(whole, longW));
   const one = { lines: [text], cap, long: true };
   const spaces = [...text].flatMap((ch, i) => (ch === ' ' ? [i] : []));
-  if (cap >= ONE_LINE_MIN || spaces.length === 0) return one;
+  if (cap >= oneMin || spaces.length === 0) return one;
   let best: [string, string] = ['', '']; let bestW = Infinity;
   for (const i of spaces) {
     const a = text.slice(0, i), b = text.slice(i + 1);
     const w = Math.max(nameWidth(a), nameWidth(b));
     if (w < bestW) { bestW = w; best = [a, b]; }
   }
-  const cap2 = Math.min(TWO_CAP, capFor(bestW, longW));
+  const cap2 = Math.min(capTwo, capFor(bestW, longW));
   return cap2 > cap ? { lines: best, cap: cap2, long: true } : one;
 }
 
@@ -194,20 +198,19 @@ function KeychainPreview({ qr, layout, colors }: { qr: KeychainQr | null; layout
   );
 }
 
-/** The key-shaped tag: QR in the head, "Sold" and the name raised on the blade. */
+/** The key-shaped tag: QR in the head, the name raised along the blade. */
 function KeyPreview({ qr, layout, colors }: { qr: KeychainQr | null; layout: NameLayout; colors: BandColors }) {
   const key = hexOf(colors.face), ink = hexOf(colors.top);
   const two = layout.lines.length === 2;
   const xc = (KEY_NAME.x0 + KEY_NAME.x1) / 2;
   const lineYs = two
-    ? [KEY_NAME.yc - (layout.cap + TWO_GAP) / 2, KEY_NAME.yc + (layout.cap + TWO_GAP) / 2]
+    ? [KEY_NAME.yc - (layout.cap + KEY_NAME.gap) / 2, KEY_NAME.yc + (layout.cap + KEY_NAME.gap) / 2]
     : [KEY_NAME.yc];
   const mod = qr ? KEY_QR.w / qr.size : 0;
   return (
     <svg viewBox="-26 -26 135 52" className="w-full h-auto" role="img" aria-label="Key tag preview">
       <path d={KEY_OUTLINE} transform="translate(0.6 0.8)" fill="#00000030" fillRule="evenodd" />
       <path d={KEY_OUTLINE} fill={key} stroke="#555" strokeWidth={0.25} fillRule="evenodd" />
-      <path d={KEY_SOLD} fill={ink} fillRule="evenodd" />
       {layout.lines.map((line, i) => (
         <text key={i} x={xc} y={lineYs[i]! + layout.cap / 2} textAnchor="middle"
           fontFamily={NAME_FONT} fontWeight={700} fontSize={layout.cap / ARIAL_CAP} fill={ink}>{line}</text>
@@ -277,7 +280,7 @@ export default function KeychainPrinterPage() {
   const isKey = style === 'sold-key';
   const keyNameW = KEY_NAME.x1 - KEY_NAME.x0 + 2 * NAME_PAD;
   const layout = useMemo(
-    () => (isKey ? nameLayout(cleanName, keyNameW, keyNameW) : nameLayout(cleanName)),
+    () => (isKey ? nameLayout(cleanName, keyNameW, keyNameW, KEY_NAME.cap1, KEY_NAME.oneMin, KEY_NAME.cap2) : nameLayout(cleanName)),
     [cleanName, isKey, keyNameW],
   );
   const nameTooSmall = layout.cap < MIN_CAP;
@@ -577,7 +580,7 @@ export default function KeychainPrinterPage() {
           {jobs.map((j) => (
             <div key={j.id} className="px-4 py-3 flex flex-wrap items-center gap-3">
               <div className="flex-1 min-w-[200px]">
-                <div className="text-sm font-semibold text-gray-900">{j.name}{j.style === 'sold-key' && <span className="font-normal text-gray-500"> &middot; Sold key</span>}</div>
+                <div className="text-sm font-semibold text-gray-900">{j.name}{j.style === 'sold-key' && <span className="font-normal text-gray-500"> &middot; Key design</span>}</div>
                 <div className="text-xs text-gray-500 break-all">{j.qr_text}</div>
                 {j.detail && <div className="text-xs text-gray-600 mt-0.5">{j.detail}</div>}
               </div>
