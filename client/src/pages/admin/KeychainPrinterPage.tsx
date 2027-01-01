@@ -18,7 +18,57 @@ const MAX_NAME = 32;
 // Keychain face in millimetres — the same numbers the model is built from
 // (~/3dprints/keychain-2027-tracker/keychain_rect.py on the shop Mac).
 const W = 103, H = 38.1;
-const BEIGE = '#d8c3a0', GROOVE = '#a98f66', BLACK = '#151515';
+
+// Filament colours on offer — same list the server accepts (KEYCHAIN_COLORS in
+// server/lib/keychainQr.js). The keychain prints bottom-up in four bands, one
+// filament each, so each band can be its own colour.
+const KEYCHAIN_COLORS: Record<string, { label: string; hex: string }> = {
+  black:  { label: 'Black',  hex: '#151515' },
+  white:  { label: 'White',  hex: '#f4f2ec' },
+  beige:  { label: 'Beige',  hex: '#d8c3a0' },
+  gray:   { label: 'Gray',   hex: '#8a8d91' },
+  red:    { label: 'Red',    hex: '#c8102e' },
+  orange: { label: 'Orange', hex: '#f26a1b' },
+  yellow: { label: 'Yellow', hex: '#f2c230' },
+  gold:   { label: 'Gold',   hex: '#c9a227' },
+  green:  { label: 'Green',  hex: '#1f8a4c' },
+  blue:   { label: 'Blue',   hex: '#1f5fbf' },
+  navy:   { label: 'Navy',   hex: '#1b2a4a' },
+  purple: { label: 'Purple', hex: '#6b3fa0' },
+  pink:   { label: 'Pink',   hex: '#e86aa6' },
+  brown:  { label: 'Brown',  hex: '#6b4a2b' },
+};
+type Band = 'top' | 'face' | 'middle' | 'back';
+type BandColors = Record<Band, string>;
+const DEFAULT_COLORS: BandColors = { back: 'black', middle: 'white', face: 'beige', top: 'black' };
+const BANDS: { key: Band; label: string; hint: string }[] = [
+  { key: 'top',    label: 'Numbers, name bar and QR', hint: 'the raised parts' },
+  { key: 'face',   label: 'Face',                     hint: 'the woven front, and the name letters' },
+  { key: 'middle', label: 'Middle',                   hint: 'the stripe around the edge' },
+  { key: 'back',   label: 'Back',                     hint: 'the back and the two lids' },
+];
+const hexOf = (key: string) => KEYCHAIN_COLORS[key]?.hex ?? '#151515';
+const rgbOf = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
+/** The weave grooves: the face colour in shadow (lighter instead when the face is very dark). */
+function grooveOf(hex: string): string {
+  const [r, g, b] = rgbOf(hex);
+  const dark = r + g + b < 150;
+  return `rgb(${[r, g, b].map((v) => Math.round(dark ? v + (255 - v) * 0.28 : v * 0.78)).join(',')})`;
+}
+/** WCAG contrast ratio — how easily a phone camera tells the QR from the face. */
+function contrast(a: string, b: string): number {
+  const lum = (hex: string) => {
+    const [r, g, bl] = rgbOf(hex).map((v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }) as [number, number, number];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
+}
+/** The filament changes, in print order (back first). Neighbouring bands in the same colour need no change. */
+function filamentPlan(c: BandColors): { start: string; changes: string[] } {
+  const order = [c.back, c.middle, c.face, c.top];
+  return { start: order[0]!, changes: order.slice(1).filter((col, i) => col !== order[i]) };
+}
 const DIGITS = { x: 13.5, w: 48.7, top: 4, h: 21.1 };
 const BAR = { x: 2.5, bottom: 35.6, w: 59.7, longW: 64.7, h: 7, twoH: 11.5 };
 const QR = { zone: 68.2, zoneW: 32.3, x: 70.6, y: 5.3, w: 27.5 };
@@ -64,7 +114,8 @@ function nameLayout(text: string): NameLayout {
   return cap2 > cap ? { lines: best, cap: cap2, long: true } : one;
 }
 
-function KeychainPreview({ qr, layout }: { qr: KeychainQr | null; layout: NameLayout }) {
+function KeychainPreview({ qr, layout, colors }: { qr: KeychainQr | null; layout: NameLayout; colors: BandColors }) {
+  const BEIGE = hexOf(colors.face), BLACK = hexOf(colors.top), GROOVE = grooveOf(BEIGE);
   const two = layout.lines.length === 2;
   const barH = two ? BAR.twoH : BAR.h;
   const barW = layout.long ? BAR.longW : BAR.w;
@@ -123,6 +174,20 @@ function KeychainPreview({ qr, layout }: { qr: KeychainQr | null; layout: NameLa
   );
 }
 
+/** Edge-on view: the four bands stacked as they print. */
+function EdgePreview({ colors }: { colors: BandColors }) {
+  return (
+    <svg viewBox="-1 -1 105 14.5" className="w-full h-auto" role="img" aria-label="Edge view">
+      <rect x={13.5} y={0} width={48.7} height={1.2} fill={hexOf(colors.top)} />
+      <rect x={70.6} y={0.6} width={27.5} height={0.6} fill={hexOf(colors.top)} />
+      <rect x={0} y={1.2} width={W} height={1} fill={hexOf(colors.face)} />
+      <rect x={0} y={2.2} width={W} height={8.8} fill={hexOf(colors.middle)} />
+      <rect x={0} y={11} width={W} height={1.2} fill={hexOf(colors.back)} />
+      <rect x={0} y={1.2} width={W} height={11} fill="none" stroke="#555" strokeWidth={0.2} />
+    </svg>
+  );
+}
+
 const STATUS: Record<KeychainJob['status'], { label: string; cls: string }> = {
   queued:    { label: 'Waiting for the shop Mac', cls: 'bg-amber-100 text-amber-800' },
   building:  { label: 'Building',                 cls: 'bg-blue-100 text-blue-800' },
@@ -147,6 +212,7 @@ export default function KeychainPrinterPage() {
   const [qrText, setQrText] = useState('https://tshirtbrothers.com');
   const [qr, setQr] = useState<KeychainQr | null>(null);
   const [qrError, setQrError] = useState<string | null>(null);
+  const [colors, setColors] = useState<BandColors>(DEFAULT_COLORS);
   const [confirmed, setConfirmed] = useState(false);
   const [sending, setSending] = useState(false);
   const [link, setLink] = useState<KeychainPrinterLink | null>(null);
@@ -158,6 +224,10 @@ export default function KeychainPrinterPage() {
   const cleanName = name.replace(/\s+/g, ' ').trim().toUpperCase();
   const layout = useMemo(() => nameLayout(cleanName), [cleanName]);
   const nameTooSmall = layout.cap < MIN_CAP;
+  const plan = filamentPlan(colors);
+  const sameTopFace = colors.top === colors.face;
+  const qrContrast = contrast(hexOf(colors.top), hexOf(colors.face));
+  const list = (items: string[]) => (items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', then ')}, then ${items[items.length - 1]}`);
 
   const load = useCallback(async () => {
     try {
@@ -190,12 +260,12 @@ export default function KeychainPrinterPage() {
   const ready = readiness(link);
   const active = jobs.find((j) => j.status === 'queued' || j.status === 'building' || j.status === 'printing');
   const qrCurrent = !!qr && qr.text === qrText.trim();
-  const canPrint = ready.ok && !active && !!cleanName && cleanName.length <= MAX_NAME && !nameTooSmall && qrCurrent && confirmed && !sending;
+  const canPrint = ready.ok && !active && !!cleanName && cleanName.length <= MAX_NAME && !nameTooSmall && !sameTopFace && qrCurrent && confirmed && !sending;
 
   async function onPrint() {
     setSending(true);
     try {
-      await printKeychain({ name: cleanName, qrText: qrText.trim(), confirmed });
+      await printKeychain({ name: cleanName, qrText: qrText.trim(), colors, confirmed });
       toast.success('Sent. The shop Mac will start the printer in about a minute.');
       setConfirmed(false);
       await load();
@@ -271,10 +341,12 @@ export default function KeychainPrinterPage() {
         <div className="grid lg:grid-cols-5 gap-6">
           <div className="lg:col-span-3 rounded-lg border border-gray-200 bg-white p-4">
             <div className="rounded-md bg-[#bfc3ca] p-4">
-              <KeychainPreview qr={qrCurrent ? qr : null} layout={layout} />
+              <KeychainPreview qr={qrCurrent ? qr : null} layout={layout} colors={colors} />
+              <div className="mt-3 text-[11px] text-gray-700">Edge view</div>
+              <EdgePreview colors={colors} />
             </div>
             <p className="mt-3 text-xs text-gray-500">
-              Actual size 4.06 &times; 1.5 in, just under half an inch thick. The name is cut through the black bar. Screen fonts are close, not exact.
+              Actual size 4.06 &times; 1.5 in, just under half an inch thick. The name is cut through the black bar. Screen fonts and colours are close, not exact.
               {qrCurrent && qr && <> QR squares will be {qr.moduleMm} mm wide.</>}
             </p>
           </div>
@@ -301,14 +373,44 @@ export default function KeychainPrinterPage() {
               </div>
             </div>
 
+            <div>
+              <div className="block text-sm font-semibold text-gray-900 mb-1">Colours</div>
+              <div className="space-y-2">
+                {BANDS.map((band) => (
+                  <div key={band.key} className="flex items-center gap-2">
+                    <span className="w-5 h-5 rounded-full border border-gray-400 shrink-0" style={{ backgroundColor: hexOf(colors[band.key]) }} />
+                    <label htmlFor={`kc-color-${band.key}`} className="flex-1 text-sm text-gray-800 leading-tight">
+                      {band.label}
+                      <span className="block text-xs text-gray-500">{band.hint}</span>
+                    </label>
+                    <select id={`kc-color-${band.key}`} value={colors[band.key]}
+                      onChange={(e) => { setColors((c) => ({ ...c, [band.key]: e.target.value })); setConfirmed(false); }}
+                      className="border border-gray-300 rounded-md px-2 py-1.5 text-sm">
+                      {Object.entries(KEYCHAIN_COLORS).map(([key, c]) => <option key={key} value={key}>{c.label}</option>)}
+                    </select>
+                  </div>
+                ))}
+              </div>
+              {sameTopFace ? (
+                <div className="mt-2 text-xs text-red-600">The numbers and the face are the same colour, so nothing would show. Pick two different colours.</div>
+              ) : qrContrast < 3 ? (
+                <div className="mt-2 text-xs text-amber-700">These two colours are close, so phones may struggle to scan the QR code. A dark colour on a light face (or the reverse) scans best.</div>
+              ) : null}
+              {JSON.stringify(colors) !== JSON.stringify(DEFAULT_COLORS) && (
+                <button onClick={() => { setColors(DEFAULT_COLORS); setConfirmed(false); }} className="mt-2 text-xs text-gray-500 hover:text-black underline">Back to black, white and beige</button>
+              )}
+            </div>
+
             <div className="rounded-md bg-gray-50 border border-gray-200 p-3 text-xs text-gray-600">
               <div className="font-semibold text-gray-900 mb-1">This print needs you at the printer</div>
-              It starts in black, then pauses three times for a filament change: white, then beige, then black again. Load the colour and press resume on the printer each time. About 45 minutes of printing, plus the changes.
+              {plan.changes.length === 0
+                ? `It prints start to finish in ${plan.start}, with no filament changes. About 45 minutes.`
+                : `It starts in ${plan.start}, then pauses ${plan.changes.length === 1 ? 'once' : plan.changes.length === 2 ? 'twice' : 'three times'} for a filament change: ${list(plan.changes)}. Load the colour and press resume on the printer each time. About 45 minutes of printing, plus the changes.`}
             </div>
 
             <label className="flex items-start gap-2 text-sm text-gray-800 cursor-pointer">
               <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} className="mt-0.5" />
-              <span>The print bed is clear and black filament is loaded.</span>
+              <span>The print bed is clear and {plan.start} filament is loaded.</span>
             </label>
 
             <button onClick={() => void onPrint()} disabled={!canPrint}
@@ -319,6 +421,7 @@ export default function KeychainPrinterPage() {
               <div className="text-xs text-gray-500">
                 {active ? 'A keychain is already on its way to the printer.'
                   : !ready.ok ? ready.title + '.'
+                  : sameTopFace ? 'Pick two different colours for the numbers and the face.'
                   : !qrCurrent || !cleanName || cleanName.length > MAX_NAME || nameTooSmall ? 'Fix the name and QR code above.'
                   : 'Tick the box once the bed is clear.'}
               </div>

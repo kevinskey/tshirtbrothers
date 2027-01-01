@@ -2566,7 +2566,7 @@ export async function fetchKeychainPrinter() {
   return authRequest<{ link: KeychainPrinterLink; jobs: KeychainJob[]; queueTtlMinutes: number }>('/admin/keychain-printer');
 }
 
-export async function printKeychain(data: { name: string; qrText: string; confirmed: boolean }) {
+export async function printKeychain(data: { name: string; qrText: string; colors: Record<string, string>; confirmed: boolean }) {
   return authRequest<{ job: KeychainJob }>('/admin/keychain-printer/jobs', { method: 'POST', body: JSON.stringify(data) });
 }
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { keychainQr, keychainName, MAX_QR_VERSION } from './keychainQr.js';
+import { keychainQr, keychainName, keychainColors, MAX_QR_VERSION } from './keychainQr.js';
 
 test('a short link makes a square grid of 0/1 rows', () => {
   const qr = keychainQr(' https://tshirtbrothers.com ');
@@ -28,4 +28,11 @@ test('name is trimmed, collapsed and length-checked', () => {
   assert.throws(() => keychainName(''), /Enter/);
   assert.throws(() => keychainName('X'.repeat(33)), /32 characters/);
   assert.throws(() => keychainName('Café ☕'), /plain letters/);
+});
+
+test('colours default to the original set and only accept the list', () => {
+  assert.deepEqual(keychainColors(undefined), { back: 'black', middle: 'white', face: 'beige', top: 'black' });
+  assert.deepEqual(keychainColors({ face: 'orange', top: 'navy' }), { back: 'black', middle: 'white', face: 'orange', top: 'navy' });
+  assert.throws(() => keychainColors({ face: '#ff0000' }), /from the list/);
+  assert.throws(() => keychainColors({ face: 'black' }), /same colour/);
 });
