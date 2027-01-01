@@ -21,7 +21,7 @@ import express, { Router } from 'express';
 import crypto from 'node:crypto';
 import { authenticate, adminOnly } from '../middleware/auth.js';
 import pool from '../db.js';
-import { keychainQr, keychainName, keychainColors } from '../lib/keychainQr.js';
+import { keychainQr, keychainName, keychainColors, keychainStyle } from '../lib/keychainQr.js';
 
 export const adminRouter = Router();
 export const helperRouter = Router();
@@ -30,7 +30,7 @@ const QUEUE_TTL_MIN = 10;
 const HELPER_ONLINE_SEC = 45;
 const ACTIVE = ['queued', 'building', 'printing'];
 const KEEP_FILES = 20; // newest jobs whose zip is kept for download
-const JOB_COLS = `id, name, qr_text, colors, mode, status, detail, progress, created_at, updated_at, finished_at,
+const JOB_COLS = `id, name, qr_text, colors, mode, style, status, detail, progress, created_at, updated_at, finished_at,
                   (file_zip IS NOT NULL) AS has_file`;
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -90,8 +90,11 @@ adminRouter.post('/jobs', async (req, res, next) => {
     // 'file' only builds the files for download; nothing is sent to the printer,
     // so it needs the shop Mac but not a clear bed or a free printer.
     const mode = req.body?.mode === 'file' ? 'file' : 'print';
+    const style = keychainStyle(req.body?.style);
+    // The key prints in its face colour from the first layer; the 2027 tag starts with its back.
+    const startColor = style === 'sold-key' ? colors.face : colors.back;
     if (mode === 'print' && req.body?.confirmed !== true) {
-      return res.status(400).json({ error: `Confirm the bed is clear and ${colors.back} filament is loaded first.` });
+      return res.status(400).json({ error: `Confirm the bed is clear and ${startColor} filament is loaded first.` });
     }
     await expireStale();
     const link = await linkState();
@@ -117,10 +120,10 @@ adminRouter.post('/jobs', async (req, res, next) => {
       }
     }
     const { rows } = await pool.query(
-      `INSERT INTO keychain_print_jobs (name, qr_text, qr_rows, colors, mode, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO keychain_print_jobs (name, qr_text, qr_rows, colors, mode, style, created_by)
+       VALUES ($1, $2, $3, $4, $5, $7, $6)
        RETURNING ${JOB_COLS}`,
-      [name, qr.text, JSON.stringify(qr.rows), JSON.stringify(colors), mode, req.user.id ?? null],
+      [name, qr.text, JSON.stringify(qr.rows), JSON.stringify(colors), mode, req.user.id ?? null, style],
     );
     res.status(201).json({ job: rows[0] });
   } catch (err) { next(err); }
@@ -219,7 +222,7 @@ helperRouter.post('/checkin', async (req, res, next) => {
                              SELECT 1 FROM keychain_print_jobs p
                               WHERE p.mode = 'print' AND p.status IN ('building', 'printing')))
                      ORDER BY j.id LIMIT 1 FOR UPDATE SKIP LOCKED)
-        RETURNING id, name, qr_text, qr_rows, colors, mode`,
+        RETURNING id, name, qr_text, qr_rows, colors, mode, style`,
       [modes],
     );
     res.json({ job: rows[0] ?? null });

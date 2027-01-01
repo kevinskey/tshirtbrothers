@@ -57,6 +57,11 @@ export const KEYCHAIN_COLORS = [
   'black', 'white', 'beige', 'gray', 'red', 'orange', 'yellow', 'gold',
   'green', 'blue', 'navy', 'purple', 'pink', 'brown',
 ];
+// The designs on offer. '2027' is the rectangle with the pockets; 'sold-key' is
+// the thin key-shaped tag (it only uses the face and top colours).
+export const KEYCHAIN_STYLES = ['2027', 'sold-key'];
+export const keychainStyle = (s) => (KEYCHAIN_STYLES.includes(s) ? s : '2027');
+
 export const KEYCHAIN_BANDS = ['back', 'middle', 'face', 'top'];
 export const DEFAULT_KEYCHAIN_COLORS = { back: 'black', middle: 'white', face: 'beige', top: 'black' };
 
