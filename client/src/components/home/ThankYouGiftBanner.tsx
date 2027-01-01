@@ -20,7 +20,7 @@ export default function ThankYouGiftBanner() {
           Get yours <ArrowRight className="h-4 w-4 sm:h-5 sm:w-5" />
         </span>
         <div className="col-span-3 text-base leading-snug text-gray-100 sm:col-span-1 sm:col-start-2 sm:row-start-2 sm:text-lg">
-          Custom keychain. Past customers: <strong className="font-black text-white">your first one is on us.</strong>
+          A Custom Keychain for your business. Past customers: <strong className="font-black text-white">your first one is on us.</strong>
         </div>
       </div>
     </Link>
