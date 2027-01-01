@@ -21,7 +21,7 @@ import { Router } from 'express';
 import crypto from 'node:crypto';
 import { authenticate, adminOnly } from '../middleware/auth.js';
 import pool from '../db.js';
-import { keychainQr, keychainName } from '../lib/keychainQr.js';
+import { keychainQr, keychainName, keychainColors } from '../lib/keychainQr.js';
 
 export const adminRouter = Router();
 export const helperRouter = Router();
@@ -68,7 +68,7 @@ adminRouter.get('/', async (req, res, next) => {
   try {
     await expireStale();
     const { rows } = await pool.query(
-      `SELECT id, name, qr_text, status, detail, progress, created_at, updated_at, finished_at
+      `SELECT id, name, qr_text, colors, status, detail, progress, created_at, updated_at, finished_at
          FROM keychain_print_jobs ORDER BY id DESC LIMIT 20`,
     );
     res.json({ link: await linkState(), jobs: rows, queueTtlMinutes: QUEUE_TTL_MIN });
@@ -77,15 +77,16 @@ adminRouter.get('/', async (req, res, next) => {
 
 adminRouter.post('/jobs', async (req, res, next) => {
   try {
-    let name; let qr;
+    let name; let qr; let colors;
     try {
       name = keychainName(req.body?.name);
+      colors = keychainColors(req.body?.colors);
       qr = keychainQr(req.body?.qrText);
     } catch (err) {
       return res.status(400).json({ error: err.message });
     }
     if (req.body?.confirmed !== true) {
-      return res.status(400).json({ error: 'Confirm the bed is clear and black filament is loaded first.' });
+      return res.status(400).json({ error: `Confirm the bed is clear and ${colors.back} filament is loaded first.` });
     }
     await expireStale();
     const link = await linkState();
@@ -105,10 +106,10 @@ adminRouter.post('/jobs', async (req, res, next) => {
       return res.status(409).json({ error: 'A keychain is already on its way to the printer. Wait for it to finish.' });
     }
     const { rows } = await pool.query(
-      `INSERT INTO keychain_print_jobs (name, qr_text, qr_rows, created_by)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id, name, qr_text, status, detail, progress, created_at, updated_at, finished_at`,
-      [name, qr.text, JSON.stringify(qr.rows), req.user.id ?? null],
+      `INSERT INTO keychain_print_jobs (name, qr_text, qr_rows, colors, created_by)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, name, qr_text, colors, status, detail, progress, created_at, updated_at, finished_at`,
+      [name, qr.text, JSON.stringify(qr.rows), JSON.stringify(colors), req.user.id ?? null],
     );
     res.status(201).json({ job: rows[0] });
   } catch (err) { next(err); }
@@ -183,7 +184,7 @@ helperRouter.post('/checkin', async (req, res, next) => {
         WHERE id = (SELECT id FROM keychain_print_jobs WHERE status = 'queued'
                      ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
           AND NOT EXISTS (SELECT 1 FROM keychain_print_jobs WHERE status IN ('building', 'printing'))
-        RETURNING id, name, qr_text, qr_rows`,
+        RETURNING id, name, qr_text, qr_rows, colors`,
     );
     res.json({ job: rows[0] ?? null });
   } catch (err) { next(err); }

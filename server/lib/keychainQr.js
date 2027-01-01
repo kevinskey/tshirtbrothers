@@ -49,3 +49,27 @@ export function keychainName(name) {
   if (!/^[\x20-\x7E]+$/.test(value)) throw new Error('Use plain letters, numbers and punctuation in the name.');
   return value;
 }
+
+// The keychain prints bottom-up in four bands, one filament each. The page
+// (client KEYCHAIN_COLORS in KeychainPrinterPage.tsx) offers the same list;
+// the key doubles as the name the printer helper uses in "load ... filament".
+export const KEYCHAIN_COLORS = [
+  'black', 'white', 'beige', 'gray', 'red', 'orange', 'yellow', 'gold',
+  'green', 'blue', 'navy', 'purple', 'pink', 'brown',
+];
+export const KEYCHAIN_BANDS = ['back', 'middle', 'face', 'top'];
+export const DEFAULT_KEYCHAIN_COLORS = { back: 'black', middle: 'white', face: 'beige', top: 'black' };
+
+/** Validated { back, middle, face, top }; anything missing keeps the original colour. */
+export function keychainColors(input) {
+  const out = { ...DEFAULT_KEYCHAIN_COLORS };
+  if (input == null) return out;
+  if (typeof input !== 'object') throw new Error('Pick the colours from the list.');
+  for (const band of KEYCHAIN_BANDS) {
+    if (input[band] == null) continue;
+    if (!KEYCHAIN_COLORS.includes(input[band])) throw new Error('Pick the colours from the list.');
+    out[band] = input[band];
+  }
+  if (out.top === out.face) throw new Error('The numbers and the face are the same colour, so nothing would show. Pick two different colours.');
+  return out;
+}
