@@ -10,7 +10,7 @@ import { toast } from 'sonner';
 import { Gift, Loader2, CheckCircle2, MapPin, Truck } from 'lucide-react';
 import Layout from '@/components/layout/Layout';
 import Seo from '@/components/Seo';
-import { fetchStoreKeychainQr, fetchKeychainGiftStatus, checkoutKeychain, type KeychainGiftStatus } from '@/lib/api';
+import { fetchStoreKeychainQr, fetchKeychainGiftStatus, checkoutKeychain, checkKeychainCoupon, type KeychainGiftStatus } from '@/lib/api';
 import {
   STYLES, useKeychainDesign, KeychainStage, KeychainFields, type KeychainDesignInit,
 } from '@/components/keychain/KeychainDesigner';
@@ -36,6 +36,9 @@ export default function ThankYouGiftPage() {
   const [email, setEmail] = useState('');
   const [gift, setGift] = useState<KeychainGiftStatus | null>(null);
   const [busy, setBusy] = useState(false);
+  const [code, setCode] = useState('');
+  const [coupon, setCoupon] = useState<{ code: string; mode: 'one' | 'all' } | null>(null);
+  const [couponError, setCouponError] = useState<string | null>(null);
   const [done, setDone] = useState(!!ordered);
   // A saved sign-in that has expired counts as signed out.
   const [signedIn, setSignedIn] = useState(() => !!localStorage.getItem('tsb_token'));
@@ -71,7 +74,21 @@ export default function ThankYouGiftPage() {
   }
 
   const freeUnits = gift?.freeAvailable && version === 'tap' ? 1 : 0;
-  const subtotal = (qty - freeUnits) * PRICE[version];
+  const couponUnits = !coupon ? 0 : coupon.mode === 'all' ? qty - freeUnits : version === 'tap' ? Math.min(1, qty - freeUnits) : 0;
+  const paidUnits = qty - freeUnits - couponUnits;
+  const subtotal = paidUnits * PRICE[version];
+
+  async function onApplyCode() {
+    setCouponError(null);
+    if (!signedIn) { setCouponError('Sign in to use a code.'); return; }
+    try {
+      const { mode } = await checkKeychainCoupon(code.trim());
+      setCoupon({ code: code.trim(), mode });
+    } catch (err) {
+      setCoupon(null);
+      setCouponError(err instanceof Error ? err.message : 'That code is not valid.');
+    }
+  }
   const needsEmail = !signedIn;
   const emailOk = !needsEmail || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim());
   const noCharge = subtotal === 0 && delivery === 'pickup';
@@ -82,6 +99,7 @@ export default function ThankYouGiftPage() {
       const res = await checkoutKeychain({
         version, style, name: d.cleanName, qrText: qrText.trim(), colors, qty, delivery,
         email: needsEmail ? email.trim() : undefined, expectFree: freeUnits > 0,
+        code: coupon && couponUnits > 0 ? coupon.code : undefined,
       });
       sessionStorage.removeItem(DRAFT_KEY);
       if (res.checkoutUrl) { window.location.href = res.checkoutUrl; return; }
@@ -141,7 +159,7 @@ export default function ThankYouGiftPage() {
             {/* Whose free keychain is it? */}
             <div className={`mb-5 rounded-2xl border px-4 py-3 text-sm ${gift?.freeAvailable ? 'border-green-300 bg-green-50 text-green-900' : 'border-gray-200 bg-white text-gray-700'}`}>
               {!signedIn ? (
-                <>Ordered from us before? <Link to="/auth?redirect=/thank-you-gift" className="font-bold text-orange-600 underline">Sign in</Link> with the email you ordered with and your first tap keychain is free.</>
+                <><Link to="/auth?redirect=/thank-you-gift" className="font-bold text-orange-600 underline">Sign in</Link> to your account and your first keychain is free.</>
               ) : !gift ? (
                 <>Checking your account…</>
               ) : gift.freeAvailable ? (
@@ -208,9 +226,25 @@ export default function ThankYouGiftPage() {
                   </div>
                 )}
 
+                <div>
+                  <label htmlFor="kc-code" className={label}>Have a code?</label>
+                  <div className="flex gap-2">
+                    <input id="kc-code" value={code} onChange={(e) => { setCode(e.target.value); setCoupon(null); setCouponError(null); }}
+                      autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                      className="flex-1 min-w-0 border border-gray-300 rounded-lg px-3 py-2.5 text-sm focus:border-orange-500 focus:ring-1 focus:ring-orange-500 focus:outline-none" />
+                    <button type="button" onClick={() => void onApplyCode()} disabled={!code.trim() || !!coupon}
+                      className="rounded-lg border-2 border-[#1f2a44] px-4 text-sm font-black text-[#1f2a44] disabled:opacity-40">
+                      {coupon ? 'Applied' : 'Apply'}
+                    </button>
+                  </div>
+                  {couponError && <div className="mt-1 text-xs text-red-600">{couponError}</div>}
+                  {coupon && couponUnits === 0 && <div className="mt-1 text-xs text-amber-700">This code is for the tap keychain.</div>}
+                </div>
+
                 <div className="rounded-xl bg-orange-50 border border-orange-200 p-3 text-sm text-gray-800 space-y-1">
                   {freeUnits > 0 && <div className="flex justify-between"><span>Your thank-you gift</span><span className="font-semibold text-green-700">Free</span></div>}
-                  {qty - freeUnits > 0 && <div className="flex justify-between"><span>{qty - freeUnits} &times; ${PRICE[version]}</span><span>${subtotal.toFixed(2)}</span></div>}
+                  {couponUnits > 0 && <div className="flex justify-between"><span>Code applied{couponUnits > 1 ? ` (${couponUnits})` : ''}</span><span className="font-semibold text-green-700">Free</span></div>}
+                  {paidUnits > 0 && <div className="flex justify-between"><span>{paidUnits} &times; ${PRICE[version]}</span><span>${subtotal.toFixed(2)}</span></div>}
                   <div className="flex justify-between"><span>{delivery === 'pickup' ? 'Pickup in Fairburn' : 'Postage'}</span><span>{delivery === 'pickup' ? 'Free' : 'At checkout'}</span></div>
                   <div className="flex justify-between border-t border-orange-200 pt-1 font-black" style={{ color: NAVY }}>
                     <span>Total</span><span>${subtotal.toFixed(2)}{delivery === 'ship' ? ' + postage' : ''}</span>
