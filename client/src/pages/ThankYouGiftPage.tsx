@@ -4,7 +4,7 @@
 // free, once — the server checks their account's email against past orders
 // (routes/keychainStore.js), so it works like a coupon nobody has to type.
 // Every other keychain is $15 with the tap tag, $50 with the AirTag.
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Gift, Loader2, CheckCircle2, MapPin, Truck } from 'lucide-react';
@@ -44,6 +44,20 @@ export default function ThankYouGiftPage() {
     if (!signedIn) return;
     fetchKeychainGiftStatus().then(setGift).catch(() => { setGift(null); setSignedIn(false); });
   }, [signedIn]);
+
+  // The site header stays stuck to the top of the screen, so the preview has to
+  // pin just below it — otherwise it slides underneath and the customer can't
+  // see the keychain while picking colours.
+  const [headerH, setHeaderH] = useState(0);
+  useEffect(() => {
+    const nav = document.querySelector('nav.sticky');
+    if (!nav) return;
+    const measure = () => setHeaderH(Math.round(nav.getBoundingClientRect().height));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(nav);
+    return () => ro.disconnect();
+  }, []);
 
   const { name, qrText, style, colors, pickStyle } = d;
   useEffect(() => {
@@ -140,7 +154,8 @@ export default function ThankYouGiftPage() {
             </div>
 
             <div className="grid lg:grid-cols-5 gap-6">
-              <div className="lg:col-span-3 sticky top-0 z-10 self-start -mx-4 px-4 py-2 bg-[#f7f1e8] lg:mx-0 lg:px-0 lg:py-0 lg:top-4 lg:bg-transparent">
+              <div style={{ '--kc-top': `${headerH}px` } as CSSProperties}
+                className="lg:col-span-3 sticky top-[var(--kc-top)] z-10 self-start -mx-4 px-4 py-2 bg-[#f7f1e8] lg:mx-0 lg:px-0 lg:py-0 lg:top-[calc(var(--kc-top)+1rem)] lg:bg-transparent">
                 <KeychainStage d={d} />
               </div>
 
