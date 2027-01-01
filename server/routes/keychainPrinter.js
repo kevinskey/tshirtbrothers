@@ -91,8 +91,8 @@ adminRouter.post('/jobs', async (req, res, next) => {
     // so it needs the shop Mac but not a clear bed or a free printer.
     const mode = req.body?.mode === 'file' ? 'file' : 'print';
     const style = keychainStyle(req.body?.style);
-    // The key prints in its face colour from the first layer; the 2027 tag starts with its back.
-    const startColor = style === 'sold-key' ? colors.face : colors.back;
+    // The thin tags print in their face colour from the first layer; the 2027 tag starts with its back.
+    const startColor = style === '2027' ? colors.back : colors.face;
     if (mode === 'print' && req.body?.confirmed !== true) {
       return res.status(400).json({ error: `Confirm the bed is clear and ${startColor} filament is loaded first.` });
     }

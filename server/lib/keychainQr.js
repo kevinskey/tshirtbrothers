@@ -58,8 +58,9 @@ export const KEYCHAIN_COLORS = [
   'green', 'blue', 'navy', 'purple', 'pink', 'brown',
 ];
 // The designs on offer. '2027' is the rectangle with the pockets; 'sold-key' is
-// the thin key-shaped tag (it only uses the face and top colours).
-export const KEYCHAIN_STYLES = ['2027', 'sold-key'];
+// the thin key-shaped tag and 'africa-ticket' the thin African-themed ticket
+// (the thin ones only use the face and top colours).
+export const KEYCHAIN_STYLES = ['2027', 'sold-key', 'africa-ticket'];
 export const keychainStyle = (s) => (KEYCHAIN_STYLES.includes(s) ? s : '2027');
 
 export const KEYCHAIN_BANDS = ['back', 'middle', 'face', 'top'];

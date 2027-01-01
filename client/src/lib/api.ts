@@ -2551,7 +2551,7 @@ export interface KeychainJob {
   id: number; name: string; qr_text: string;
   status: 'queued' | 'building' | 'printing' | 'done' | 'failed' | 'cancelled' | 'expired';
   detail: string | null; progress: number | null;
-  mode: 'print' | 'file'; style: '2027' | 'sold-key'; has_file: boolean;
+  mode: 'print' | 'file'; style: '2027' | 'sold-key' | 'africa-ticket'; has_file: boolean;
   created_at: string; updated_at: string; finished_at: string | null;
 }
 export interface KeychainPrinterLink {
@@ -2567,7 +2567,7 @@ export async function fetchKeychainPrinter() {
   return authRequest<{ link: KeychainPrinterLink; jobs: KeychainJob[]; queueTtlMinutes: number }>('/admin/keychain-printer');
 }
 
-export async function printKeychain(data: { name: string; qrText: string; colors: Record<string, string>; confirmed: boolean; mode?: 'print' | 'file'; style?: '2027' | 'sold-key' }) {
+export async function printKeychain(data: { name: string; qrText: string; colors: Record<string, string>; confirmed: boolean; mode?: 'print' | 'file'; style?: '2027' | 'sold-key' | 'africa-ticket' }) {
   return authRequest<{ job: KeychainJob }>('/admin/keychain-printer/jobs', { method: 'POST', body: JSON.stringify(data) });
 }
 
