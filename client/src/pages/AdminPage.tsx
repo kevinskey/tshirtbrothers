@@ -330,7 +330,7 @@ const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
     // Seasonal: the customer Christmas gift mail-out (addresses from
     // /christmas-gift). Retire after the gifts go out.
     { key: 'christmas-gifts', label: 'Christmas Gifts', icon: Gift },
-    { key: 'hero-slides', label: 'Hero Slides', icon: GalleryHorizontal },
+    { key: 'hero-slides', label: 'Homepage Hero', icon: GalleryHorizontal },
     { key: 'pricing',   label: 'AI Pricing',   icon: DollarSign },
     { key: 'instant-quote-pricing', label: 'Shop Pricing', icon: Calculator },
   ]},

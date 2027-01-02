@@ -8,6 +8,8 @@ import {
   Truck, Tag, ShieldCheck, Clock, MapPin, Users, ChevronRight,
   FileText, Palette, Film,
 } from 'lucide-react';
+import HeroMedia from './HeroMedia';
+import { useHomeHero, useIsPhone } from './useHomeHero';
 
 const COLLAGE =
   'https://tshirtbrothers.atl1.cdn.digitaloceanspaces.com/assets/v1/hero-collage.png';
@@ -27,10 +29,20 @@ const CATEGORY_TILES = [
 const NAVY = '#1f2a44';
 
 export default function HeroSection() {
+  // Shop-managed hero (Admin > Marketing > Homepage Hero): images, a
+  // slideshow or video. Null while it is switched off or empty, and then
+  // this section renders exactly as it did before the feature existed.
+  const hero = useHomeHero();
+  const phone = useIsPhone();
+  // Phones get it above the headline. Wider screens get it in the collage's
+  // place, and only when the shop chose "all screens".
+  const heroOnTop = !!hero && phone;
+  const heroAtSide = !!hero && !phone && hero.settings.show_on === 'all';
   return (
     <section className="bg-white">
       {/* ── Split hero: text LEFT, collage RIGHT — at every width ─────── */}
       <div className="bg-gray-100">
+        {heroOnTop && hero && <HeroMedia slides={hero.slides} settings={hero.settings} />}
         {/* lg+: auto-sized columns pulled to the center with a fixed gap —
             stretching two 50% columns across the full container left a huge
             dead zone between the text and the collage on wide screens. */}
@@ -69,8 +81,16 @@ export default function HeroSection() {
                 ordering cards below are the primary actions. */}
           </div>
 
+          {/* Shop-managed hero in the collage's place ("all screens") */}
+          {heroAtSide && hero && (
+            <div className="hidden sm:block py-6 pr-4 sm:pr-6 lg:pr-0 lg:py-8">
+              <HeroMedia slides={hero.slides} settings={hero.settings} rounded
+                className="w-full max-w-[420px] lg:w-[460px] lg:max-w-none ml-auto" />
+            </div>
+          )}
+
           {/* Collage — bleeds to the right edge like the mock */}
-          <div className="hidden sm:block self-end">
+          <div className={heroAtSide ? 'hidden' : 'hidden sm:block self-end'}>
             <img
               src={COLLAGE}
               alt="Custom printed t-shirt, hoodie, and cap by TShirt Brothers"
