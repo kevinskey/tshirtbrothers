@@ -1,0 +1,11 @@
+{
+ "type": "process",
+ "name": "keychain 0.20mm @K2",
+ "from": "User",
+ "inherits": "0.20mm Standard @Creality K2 Plus 0.4 nozzle",
+ "is_custom_defined": "0",
+ "compatible_printers": ["Creality K2 Plus 0.4 nozzle"],
+ "sparse_infill_density": "20%",
+ "top_shell_layers": "4",
+ "bottom_shell_layers": "3"
+}

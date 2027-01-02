@@ -1,8 +1,15 @@
 # Keychain agent: what changes for two printers
 
-The server and the admin page now drive more than one printer. The agent
-(`~/3dprints/keychain-agent/agent.py`) is the remaining half, and it is not in
-this repo.
+The server and the admin page now drive more than one printer. The agent is the
+remaining half, and it runs beside each printer rather than on this server.
+
+**The K2 is connected.** Its helper was written for this and lives in
+`tools/keychain-k2-helper/` — a copy of what runs at
+`~/3dprints/keychain-agent/` on the Mac beside it. It is paired, checking in,
+and builds the key and ticket designs; see that folder's README for what it
+does and does not print, and for the one thing it needs after a reboot.
+
+The K1 Max's agent is the older one and is still only on the shop Mac.
 
 **The two printers are on different networks** — the K1 Max at the shop, the
 K2 on jtown. That is fine and needs no VPN or port forwarding: an agent only
